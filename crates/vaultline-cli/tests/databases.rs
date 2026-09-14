@@ -425,7 +425,11 @@ fn s3_compatible_storage_backs_up_into_minio() {
     use testcontainers::core::{ImageExt, IntoContainerPort, WaitFor};
     use testcontainers::runners::SyncRunner as _;
 
-    let minio = GenericImage::new("minio/minio", "latest")
+    // quay.io, not Docker Hub: the minio namespace on Docker Hub began
+    // denying anonymous pulls on 2026-09-14 ("pull access denied") while
+    // quay.io/minio/minio — MinIO's canonical mirror — pulls freely.
+    // Pinned: "latest" silently drifts.
+    let minio = GenericImage::new("quay.io/minio/minio", "RELEASE.2025-09-07T16-13-09Z")
         .with_exposed_port(9000.tcp())
         .with_wait_for(WaitFor::seconds(10))
         .with_env_var("MINIO_ROOT_USER", "minioadmin")
