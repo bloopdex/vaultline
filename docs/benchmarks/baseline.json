@@ -1,6 +1,6 @@
 {
-  "note": "Baseline measured 2026-09-07 (2026-09-08 for startup_version), release build, Windows 11 Pro (10.0.26200), medians of n runs. scripts/bench-check.py flags any metric above 3x its baseline.",
-  "config_load_validate": 0.0282,
+  "note": "Baseline measured 2026-09-07 (2026-09-08 for startup_version), release build, Windows 11 Pro (10.0.26200), medians of n runs. config_load_validate re-baselined 2026-09-14: the parser swapped TOML→YAML (noyalib, ADR-010) — the measured unit changed, so the gate restarts from the new number (0.0486 ms; the old TOML number was 0.0282). scripts/bench-check.py flags any metric above 3x its baseline.",
+  "config_load_validate": 0.0486,
   "cron_next_after": 0.0003,
   "retention_plan_1000": 0.4429,
   "state_roundtrip_1000": 8.6869,

@@ -22,56 +22,58 @@ use vaultline_core::state::State;
 /// A realistic full-shape configuration string (mirrors the validated
 /// shape the template and the tests carry).
 const CONFIG: &str = r#"
-[application]
-name = "thornwa"
-description = "ThornWA compose stack"
-schedule = "30 2 * * *"
-[[application.sources.files]]
-name = "uploads"
-paths = ["/srv/thornwa/uploads", "/srv/thornwa/assets"]
-excludes = ["**/*.tmp"]
-[[application.sources.git]]
-name = "code"
-remote = "https://example.com/thornwa.git"
-reference = "main"
-capture = "mirror"
-[[application.sources.config_refs]]
-name = "env"
-path = "/srv/thornwa/.env"
-note = "secrets — reference only"
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "THORNWA_DATABASE_URL"
-consistency = { logical = { format = "custom" } }
-[[application.volumes]]
-name = "thornwa_pgdata"
-capture = "direct"
-[application.storage]
-kind = "local"
-path = "/var/backups/thornwa"
-password_env = "RESTIC_PASSWORD_THORNWA"
-[application.retention]
-keep_last = 14
-keep_daily = 7
-keep_weekly = 4
-keep_monthly = 6
-keep_yearly = 1
-[application.verification]
-level = 6
-schedule = "0 3 * * 1"
-[[application.verification.app_checks]]
-name = "pg-integrity"
-command = "psql"
-args = ["-c", "SELECT 1"]
-[application.rehearsal]
-target = "/srv/rehearsal/thornwa"
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/thornwa/uploads" }
-[[application.restore.steps]]
-restore_database = { database = "main", target_database = "thornwa" }
-[[application.restore.steps]]
-wait_healthy = { url = "http://localhost:3000/health" }
+application:
+  name: "thornwa"
+  description: "ThornWA compose stack"
+  schedule: "30 2 * * *"
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/thornwa/uploads", "/srv/thornwa/assets"]
+        excludes: ["**/*.tmp"]
+    git:
+      - name: code
+        remote: "https://example.com/thornwa.git"
+        reference: main
+        capture: mirror
+    config_refs:
+      - name: env
+        path: /srv/thornwa/.env
+        note: "secrets — reference only"
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: THORNWA_DATABASE_URL
+      consistency:
+        logical:
+          format: custom
+  volumes:
+    - name: thornwa_pgdata
+      capture: direct
+  storage:
+    kind: local
+    path: /var/backups/thornwa
+    password_env: RESTIC_PASSWORD_THORNWA
+  retention:
+    keep_last: 14
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
+  verification:
+    level: 6
+    schedule: "0 3 * * 1"
+    app_checks:
+      - name: pg-integrity
+        command: psql
+        args: ["-c", "SELECT 1"]
+  rehearsal:
+    target: /srv/rehearsal/thornwa
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: "/srv/thornwa/uploads" }
+      - restore_database: { database: main, target_database: thornwa }
+      - wait_healthy: { url: "http://localhost:3000/health" }
 "#;
 
 fn median_ms(mut samples: Vec<f64>) -> f64 {

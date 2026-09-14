@@ -2,6 +2,12 @@
 
 *Status: accepted · recorded 2026-09-07 (ADR-V0-4 in the research record)*
 
+> **Amendment (2026-09-14, ADR-010):** the configuration FILE format
+> changed from TOML to YAML in v2.0.0 — that part of the presentation is
+> superseded by ADR-010. The WHAT/WHERE separation, the backend order
+> (Local → S3-compatible → SFTP), and the FTP/FTPS exclusion all stand
+> unchanged.
+
 ## Context
 
 The recovery definition (ADR-003) declares *what* to back up. Where the

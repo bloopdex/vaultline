@@ -1,123 +1,174 @@
-# Configuration reference — `vaultline.toml`
+# Configuration reference — `vaultline.yml`
 
 One file declares **one application** (the Application Recovery Definition,
-ADR-003). Unknown fields are rejected with the parser's line/column span;
-semantic rules are checked together and all failures reported at once.
+ADR-003). The configuration format is **YAML** (ADR-010).
+
+## Format
+
+- Since **v2.0.0** the configuration format is YAML — `vaultline.yml`.
+  The v1 TOML format was removed without a migration command (the v1.0.0
+  release predates v2 by days and had no users; ADR-010 records the
+  decision). A `.toml` file at a configuration path is refused with a
+  named error pointing here.
+- The state file (`$VAULTLINE_STATE_DIR/state.json`) is a separate JSON
+  document and was never part of the configuration format.
+- Parsing is strict: unknown fields are rejected (with the parser's
+  line/column span), **duplicate keys are rejected** (YAML's default of
+  silently keeping the last is disabled — the same strictness the v1 TOML
+  format had), and every semantic failure is reported at once.
+- The file may not exceed 10 MiB (the hardening limit, enforced before
+  parsing by every command).
 
 The annotated example (a full-shape definition; `vaultline init` writes
 a smaller template with the same rules — the template is re-validated at
 write time):
 
-```toml
-[application]
-name = "thornwa"                # the application-name rule, below
-description = "What this application is"
-# schedule = "30 2 * * *"       # backup schedule: 5-field cron
-#                                (minute hour day-of-month month day-of-week)
+```yaml
+application:
+  name: "thornwa"                # the application-name rule, below
+  description: "What this application is"
+  # schedule: "30 2 * * *"       # backup schedule: 5-field cron
+  #                                (minute hour day-of-month month day-of-week)
 
-# --- sources -----------------------------------------------------------
-[[application.sources.files]]
-name = "uploads"                # unique among all sources
-paths = ["/srv/thornwa/uploads"]
-excludes = ["**/*.tmp"]
-# quiesce = { command = "sync", args = [] }   # optional, shell-free argv
+  # --- sources -----------------------------------------------------------
+  sources:
+    files:
+      - name: uploads            # unique among all sources
+        paths: ["/srv/thornwa/uploads"]
+        excludes: ["**/*.tmp"]
+        # quiesce: { command: sync, args: [] }   # optional, shell-free argv
+    git:
+      - name: code
+        remote: "https://example.com/thornwa.git"
+        reference: main
+        capture: mirror          # mirror | reference
+    config_refs:
+      - name: env                # recorded, NEVER copied
+        path: /srv/thornwa/.env
+        note: "secrets — reference only"
 
-[[application.sources.git]]
-name = "code"
-remote = "https://example.com/thornwa.git"
-reference = "main"
-capture = "mirror"              # mirror | reference
+  # --- databases ---------------------------------------------------------
+  databases:
+    - name: main                 # unique among databases
+      kind: postgresql           # postgresql | mysql | mariadb | sqlite
+      url_env: THORNWA_DATABASE_URL   # the env var holding the connection string
+      consistency:
+        logical:
+          format: custom         # custom (-Fc) | sql
+  # sqlite databases use `path: /srv/app/app.db` instead of `url_env`
+  # and require `format: sql` (the backup API produces plain SQL).
 
-[[application.sources.config_refs]]
-name = "env"                    # recorded, NEVER copied
-path = "/srv/thornwa/.env"
-note = "secrets — reference only"
+  # --- volumes -----------------------------------------------------------
+  volumes:
+    - name: thornwa_pgdata
+      capture: direct            # direct | sidecar | pause-first
+      # container: app           # pause-first only: the writer to pause
+      # image: alpine:3.20       # sidecar only: the capture container
+      #                          # (defaults to `alpine`; pin it on
+      #                          # air-gapped hosts)
 
-# --- databases ---------------------------------------------------------
-[[application.databases]]
-name = "main"                   # unique among databases
-kind = "postgresql"             # postgresql | mysql | mariadb | sqlite
-url_env = "THORNWA_DATABASE_URL"   # the env var holding the connection string
-consistency = { logical = { format = "custom" } }   # custom (-Fc) | sql
-# sqlite databases use `path = "/srv/app/app.db"` instead of `url_env`
-# and require `format = "sql"` (the backup API produces plain SQL).
+  # capture semantics:
+  #   direct       capture the volume's path (host path or docker mountpoint)
+  #   sidecar      copy it out through a read-only sidecar container
+  #                (works where the host cannot reach docker mountpoints,
+  #                e.g. Docker Desktop; the image is pulled on first use)
+  #   pause-first  pause `container` first, capture directly, ALWAYS unpause
+  #                (a stopped writer is already quiescent - it proceeds with
+  #                a note)
 
-# --- volumes -----------------------------------------------------------
-[[application.volumes]]
-name = "thornwa_pgdata"
-capture = "direct"              # direct | sidecar | pause-first
-# container = "app"             # pause-first only: the writer to pause
-# image = "alpine:3.20"         # sidecar only: the capture container
-#                               # (defaults to `alpine`; pin it on
-#                               # air-gapped hosts)
+  # --- storage (ADR-004) -------------------------------------------------
+  storage:
+    kind: local                  # local | s3 | sftp
+    path: /var/backups/thornwa   # local only
+    password_env: RESTIC_PASSWORD_THORNWA   # never a literal
+    # repository: thornwa        # defaults to the application name
 
-# capture semantics:
-#   direct       capture the volume's path (host path or docker mountpoint)
-#   sidecar      copy it out through a read-only sidecar container
-#                (works where the host cannot reach docker mountpoints,
-#                e.g. Docker Desktop; the image is pulled on first use)
-#   pause-first  pause `container` first, capture directly, ALWAYS unpause
-#                (a stopped writer is already quiescent - it proceeds with
-#                a note)
+  # s3 fields:  endpoint, bucket, region (optional), access_key_env,
+  #             secret_key_env — every credential field names an
+  #             ENVIRONMENT VARIABLE, never a literal: region names the
+  #             variable whose value is exported as AWS_DEFAULT_REGION
+  #             (write `region: AWS_REGION_ENV`, not a literal value)
+  # sftp fields: host, port, user, path (remote directory),
+  #              key_file (optional), known_hosts (optional)
+  #   key_file:     the private key for authentication (instead of the
+  #                 agent / ~/.ssh/config)
+  #   known_hosts:  the known-hosts file restic verifies the server key
+  #                 against (replaces the user's ~/.ssh/known_hosts)
+  #   Both are passed to the native ssh client through restic's own argv
+  #   pipeline (no shell anywhere); paths must not contain quote or
+  #   newline characters, and must exist as files at backup time.
 
-# --- storage (ADR-004) -------------------------------------------------
-[application.storage]
-kind = "local"                  # local | s3 | sftp
-path = "/var/backups/thornwa"   # local only
-password_env = "RESTIC_PASSWORD_THORNWA"   # never a literal
-# repository = "thornwa"        # defaults to the application name
+  # --- retention ---------------------------------------------------------
+  retention:
+    keep_last: 14                # at least one count must be non-zero
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
 
-# s3 fields:  endpoint, bucket, region (optional), access_key_env,
-#             secret_key_env — every credential field names an
-#             ENVIRONMENT VARIABLE, never a literal: region names the
-#             variable whose value is exported as AWS_DEFAULT_REGION
-#             (write `region = "AWS_REGION_ENV"`, not a literal value)
-# sftp fields: host, port, user, path (remote directory),
-#              key_file (optional), known_hosts (optional)
-#   key_file:     the private key for authentication (instead of the
-#                 agent / ~/.ssh/config)
-#   known_hosts:  the known-hosts file restic verifies the server key
-#                 against (replaces the user's ~/.ssh/known_hosts)
-#   Both are passed to the native ssh client through restic's own argv
-#   pipeline (no shell anywhere); paths must not contain quote or
-#   newline characters, and must exist as files at backup time.
+  # --- verification (ADR-003) ---------------------------------------------
+  verification:
+    level: 3                     # 1..=6, the levels L1..L6
+    # schedule: "0 3 * * 1"      # verification schedule: 5-field cron
+    # app_checks:                # executable checks (ADR-006)
+    #   - name: pg-integrity
+    #     command: psql          # shell-free argv — never a shell string
+    #     args: ["-c", "SELECT 1"]
 
-# --- retention ---------------------------------------------------------
-[application.retention]
-keep_last = 14                  # at least one count must be non-zero
-keep_daily = 7
-keep_weekly = 4
-keep_monthly = 6
-keep_yearly = 1
+  # rehearsal:                   # REQUIRED when level = 6 (the L6
+  #   target: /srv/rehearsal     # recovery rehearsal's scratch root)
 
-# --- verification (ADR-003) ---------------------------------------------
-[application.verification]
-level = 3                       # 1..=6, the levels L1..L6
-# schedule = "0 3 * * 1"        # verification schedule: 5-field cron
+  # --- the ordered restore procedure --------------------------------------
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: "/srv/thornwa/uploads" }
+      - restore_database: { database: main, target_database: thornwa }
+      - restore_volume: { volume: thornwa_pgdata }
+      - wait_healthy: { url: "http://localhost:3000/health" }
 
-# [[application.verification.app_checks]]   # executable checks (ADR-006)
-# name = "pg-integrity"
-# command = "psql"              # shell-free argv — never a shell string
-# args = ["-c", "SELECT 1"]
-
-# [application.rehearsal]       # REQUIRED when level = 6 (the L6
-# target = "/srv/rehearsal"     # recovery rehearsal's scratch root)
-
-# --- the ordered restore procedure --------------------------------------
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/thornwa/uploads" }
-[[application.restore.steps]]
-restore_database = { database = "main", target_database = "thornwa" }
-[[application.restore.steps]]
-restore_volume = { volume = "thornwa_pgdata" }
-[[application.restore.steps]]
-wait_healthy = { url = "http://localhost:3000/health" }
-
-# --- cross-platform restore (ADR-008) -----------------------------------
-# [[application.restore.path_map]]  # declared (production) target
-# from = "/srv"                    # prefixes translated to THIS host's
-# to = "C:/srv"                    # layout; longest prefix wins
+    # --- cross-platform restore (ADR-008) ---------------------------------
+    # path_map:                  # declared (production) target prefixes
+    #   - from: /srv             # translated to THIS host's layout;
+    #     to: C:/srv             # longest prefix wins
 ```
+
+## Secrets
+
+Every credential field names an **environment variable** — the value never
+appears in the file:
+
+- `storage.password_env` (required, every backend) — the restic
+  repository password.
+- `storage.access_key_env` / `secret_key_env` (s3) — exported as
+  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` for restic.
+- `storage.region` (s3, optional) — the variable whose value is exported
+  as `AWS_DEFAULT_REGION`.
+- `databases[].url_env` (server databases) — the connection string.
+
+Validation forbids literal credentials (`must name the environment
+variable … (never a literal)`); the generated templates carry env-var
+names only. Export the variables before running any command — Vaultline
+fails with a named error when one is unset.
+
+## YAML quoting pitfalls
+
+The parser is strict YAML 1.2 (noyalib). The rules that most often
+surprise a configuration author, each pinned by a test:
+
+- **Boolean-looking words**: only `true`/`false` (and case variants)
+  resolve to booleans — `yes`, `no`, `on`, `off` are ordinary strings
+  (YAML 1.2, not the legacy 1.1 rules). A *string* field holding the word
+  `true` must be quoted: `name: "true"`.
+- **Backslash paths**: double-quoted strings interpret escapes and reject
+  unknown ones — `"C:\srv"` is a parse error. Write Windows paths
+  single-quoted (`'C:\srv'`) or with forward slashes (`C:/srv`).
+- **Indentation**: spaces only — a tab in indentation is a parse error.
+- **One document**: the file must be exactly one YAML document
+  (a second `---` is rejected).
+- **Duplicate keys** are rejected (see Format, above) — the last-wins
+  YAML default would silently hide a typo'd duplicate block.
+- **Flow collections**: `{ a: b }` and `[x, y]` work anywhere a block
+  form would; a scalar starting with `{` or `[` must be quoted.
 
 ## The application-name rule
 

@@ -3,8 +3,9 @@
 ## Commands
 
 ```
-vaultline init          write a commented vaultline.toml template
-vaultline validate      check a vaultline.toml and report every problem
+vaultline init          write a commented YAML configuration template for a
+                        storage backend (local, s3, or sftp)
+vaultline validate      check a vaultline.yml and report every problem
 vaultline backup run    execute the recovery definition (restic, local/s3/sftp)
 vaultline backup list   list the snapshots recorded for this application
 vaultline backup verify prove a snapshot against the policy (L3–L6, the
@@ -27,17 +28,30 @@ vaultline --version
 ### `vaultline init`
 
 ```
-vaultline init [--name <name>] [--config <path>]
+vaultline init [--name <name>] [--template <local|s3|sftp>] [--config <path>]
 ```
 
-- `--name` — the application name for the template (default
-  `example-app`); must satisfy the application-name rule
-  (docs/config.md)
-- `--config` — where to write (default `./vaultline.toml`)
+- `--name` — the application name for the template; must satisfy the
+  application-name rule (docs/config.md). On a terminal, a missing name
+  is prompted (empty input = `example-app`); without a terminal the
+  default applies.
+- `--template` — the storage backend template. Only the backends
+  Vaultline implements are selectable: `local`, `s3`, `sftp` (FTP is
+  deliberately not supported — ADR-004; GCS/Azure are unimplemented —
+  ADR-009). On a terminal, a missing `--template` shows the numbered
+  list and prompts (empty input = `local`); **without a terminal the
+  flag is required** (exit 2 naming the kinds — scripts must be
+  explicit).
+- `--config` — where to write (default `./vaultline.yml`)
 
-`init` is generative, not destructive: it **never overwrites** an existing
-file. The written template is re-validated before the command reports
-success — a template that does not validate is a bug.
+The generated file is a minimal working definition: sensible defaults,
+comments for the advanced options, and `# CHANGE` markers on the values
+a new user must replace. Credentials appear only as environment-variable
+names. `init` is generative, not destructive: it **never overwrites** an
+existing file. The written template is re-validated before the command
+reports success — a template that does not validate is a bug. Writing to
+a `.toml` path is refused with a named error (the v1 format was removed
+in 2.0.0 — docs/config.md).
 
 ### `vaultline validate`
 
@@ -45,8 +59,12 @@ success — a template that does not validate is a bug.
 vaultline validate [--config <path>] [--json]
 ```
 
-- `--config` — the file to validate (default `./vaultline.toml`)
+- `--config` — the file to validate (default `./vaultline.yml`)
 - `--json` — machine-readable result on stdout (exit code unchanged)
+
+`validate` enforces the same hardening as every command that parses a
+configuration: the removed-format refusal, existence, and the 10 MiB
+size cap.
 
 On success the summary line reports the application name and its counts.
 On failure **every** validation error is printed, each with its field path
@@ -190,11 +208,13 @@ record (back up the state directory).
 
 Declared per definition:
 
-```toml
-[[application.verification.app_checks]]
-name = "pg-integrity"
-command = "psql"
-args = ["-c", "SELECT 1"]
+```yaml
+application:
+  verification:
+    app_checks:
+      - name: pg-integrity
+        command: psql
+        args: ["-c", "SELECT 1"]
 ```
 
 Shell-free argv: `command` is a path or tool name, `args` are argv —

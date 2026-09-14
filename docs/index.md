@@ -8,19 +8,22 @@ The documentation tree, organized by concern.
   engine-agnostic boundary
 - [adr/](adr/) — architecture decision records (language, engine strategy,
   the recovery model, the storage abstraction, operations, hardening,
-  reliability, release & ecosystem, the 1.0 completion boundary)
+  reliability, release & ecosystem, the 1.0 completion boundary, YAML
+  configuration & templates)
 - [release/RELEASE-CHECKLIST.md](release/RELEASE-CHECKLIST.md) — the
   reproducible release procedure (tag-driven, checksummed, smoke-tested)
 
 ## Reference
 
-- [config.md](config.md) — the `vaultline.toml` reference: every field,
+- [config.md](config.md) — the `vaultline.yml` reference: every field,
   the validation rules, and the annotated example
 - [cli.md](cli.md) — commands, the exit-code contract, logging and output
   contracts
 
 ## Quality & operations
 
+- [vps.md](vps.md) — the VPS walkthrough: SFTP storage, scheduling with
+  systemd timers, and why FTP is not supported
 - [disaster-recovery.md](disaster-recovery.md) — the VPS-disappears
   runbook (discover, restore, verify, and the raw-recovery fallback)
 - [security.md](security.md) — the threat model (threat → boundary →

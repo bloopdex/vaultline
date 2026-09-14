@@ -2,7 +2,7 @@
 use libfuzzer_sys::fuzz_target;
 
 // The configuration parser is the largest untrusted-input surface (a
-// vaultline.toml may be shared, generated, or tampered): parsing and
+// vaultline.yml may be shared, generated, or tampered): parsing and
 // validating arbitrary bytes must never panic. The stable-rust mutation
 // harness (config::tests::mutated_configurations_never_panic) proves the
 // same property deterministically; libFuzzer explores it deeper on

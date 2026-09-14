@@ -2,7 +2,7 @@
 
 The defining scenario: the VPS dies completely. What survives is the
 restic repository (off-host storage) and the recovery definition (the
-`vaultline.toml` lives with the application's own repository — that is
+`vaultline.yml` lives with the application's own repository — that is
 the point of the Application Recovery Definition). What does NOT
 survive is the state directory, which holds vaultline's record of
 snapshots (ids, manifests, verification levels). This runbook is the
@@ -13,7 +13,7 @@ complete honest path from nothing to a running application.
 | Artifact | Where it lives | Survives the VPS? |
 |---|---|---|
 | the snapshot data (files, dumps, volumes) | the restic repository (local dir on another disk / S3 / SFTP) | yes — the repository IS the disaster copy |
-| the recovery definition (`vaultline.toml`) | the application's own repo, checked in | yes — copy it from git |
+| the recovery definition (`vaultline.yml`) | the application's own repo, checked in | yes — copy it from git |
 | credentials (repo password env, database URLs) | environment variables | you re-set them on the new host |
 | the state directory (`state.json` + the lock) | the dead VPS | **only if you copied it offsite** — see below |
 
@@ -29,11 +29,11 @@ the app repo, or let another tool back it up. It is what turns
 ### 1. Install
 
 ```sh
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v1.0.0/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.0/install.sh)"
 ```
 
 Install restic and the dump tools the definition needs (docs/cli.md's
-tool table). Copy `vaultline.toml` from the app repo.
+tool table). Copy `vaultline.yml` from the app repo.
 
 ### 2. Set the environment
 
@@ -46,15 +46,15 @@ if you override it.
 With the state file restored to the state directory:
 
 ```sh
-vaultline backup list --config vaultline.toml
-vaultline backup inspect latest --config vaultline.toml
-vaultline doctor --config vaultline.toml     # environment + storage check
+vaultline backup list --config vaultline.yml
+vaultline backup inspect latest --config vaultline.yml
+vaultline doctor --config vaultline.yml     # environment + storage check
 ```
 
 ### 4. Restore
 
 ```sh
-vaultline restore latest --config vaultline.toml --target /srv --verify
+vaultline restore latest --config vaultline.yml --target /srv --verify
 ```
 
 `--path-map from=to` adapts the definition's production targets to the
@@ -77,10 +77,10 @@ still the record of what exists:
 
 ```sh
 # plan: which engine snapshot would land where
-vaultline restore latest --from-engine --config vaultline.toml --target /srv --dry-run
+vaultline restore latest --from-engine --config vaultline.yml --target /srv --dry-run
 
 # recover: the WHOLE engine snapshot lands in the target
-vaultline restore latest --from-engine --config vaultline.toml --target /srv
+vaultline restore latest --from-engine --config vaultline.yml --target /srv
 ```
 
 This restores everything — the files, the dumps (`<name>.dump` for

@@ -3,10 +3,64 @@
 **Application-aware backup & disaster recovery for Linux VPSes.**
 
 Vaultline turns one declarative *Application Recovery Definition* — everything
-an application needs to be recreated, declared in a single file — into
+an application needs to be recreated, declared in a single YAML file — into
 scheduled, verified, restorable backups. It orchestrates the mature backup
 engine [restic](https://restic.net) instead of reimplementing deduplication,
 compression, or encryption.
+
+## Getting started
+
+1. **Install** — a prebuilt binary (see [Install](#install) below), or build
+   from source: `cargo build --release`. The only runtime requirement is a
+   restic binary.
+
+2. **Create a configuration** — run `vaultline init` and pick a storage
+   backend template: `local`, `s3`, or `sftp` — the three backends Vaultline
+   implements. (FTP is deliberately not supported; see
+   [docs/vps.md](docs/vps.md) for why and what to use instead.)
+
+   ```sh
+   vaultline init                    # interactive: prompts for name + backend
+   vaultline init --name my-app --template local   # scriptable form
+   ```
+
+   This writes a commented `vaultline.yml`: a **valid** configuration with
+   sensible defaults, generated from the real schema. Every secret field
+   names an environment variable — Vaultline never stores credentials in
+   the file.
+
+3. **Edit the generated file** — set your application's real paths and the
+   values marked `# CHANGE`, then export the variables it names:
+
+   ```sh
+   export RESTIC_PASSWORD_MY_APP=...
+   ```
+
+4. **Validate it** — `vaultline validate` checks the file against the
+   schema and reports **every** problem at once (exit 0 = valid).
+
+5. **First backup**:
+
+   ```sh
+   vaultline backup run
+   vaultline backup list
+   ```
+
+6. **Verify it** — `vaultline backup verify` proves the snapshot restorable
+   at the level the configuration demands (L1 "command succeeded" through
+   L6 "full recovery rehearsal").
+
+7. **Restore** — `vaultline restore latest` executes the definition's
+   restore procedure. The full disaster runbook (VPS destroyed → fresh
+   VPS → restore → operational) is
+   [docs/disaster-recovery.md](docs/disaster-recovery.md); a complete VPS
+   walkthrough with SFTP storage and systemd scheduling is
+   [docs/vps.md](docs/vps.md).
+
+That flow — install → init → choose backend → edit → validate → backup →
+verify → restore — is the entire first-run experience. The rest of this
+file explains the product; [docs/config.md](docs/config.md) is the full
+configuration reference.
 
 ## The problem
 
@@ -20,7 +74,7 @@ retention works, how to verify it, and how to reconstruct the application.
 
 ## The idea
 
-One engine-agnostic definition per application (`vaultline.toml`):
+One engine-agnostic definition per application (`vaultline.yml`):
 
 - **sources** — files, git remotes, and config *references* (recorded, never
   copied: secrets stay where they are)
@@ -42,8 +96,9 @@ defining end-to-end test.
 
 ## What it does today
 
-- `vaultline init` — write a commented, valid configuration template
-  (safe by default: never overwrites an existing file)
+- `vaultline init` — write a commented, valid configuration template for a
+  storage backend (interactive prompt or `--template`; safe by default:
+  never overwrites an existing file)
 - `vaultline validate` — strict configuration checking: unknown fields are
   rejected, and **every** validation failure is reported at once
 - `vaultline backup run` — execute the definition against restic: quiesce
@@ -79,9 +134,10 @@ defining end-to-end test.
 - storage backends: local (fully integration-tested), S3-compatible
   (proven against MinIO), SFTP (key-file/known-hosts wiring, or
   agent/ssh-config auth — both proven by the end-to-end test)
-- the canonical recovery model (ADR-003), typed TOML configuration
-  (ADR-004), the error model with documented exit codes, structured
-  logging, named metrics, the benchmark baseline with a regression gate
+- the canonical recovery model (ADR-003), typed YAML configuration
+  (ADR-004, ADR-010), the error model with documented exit codes,
+  structured logging, named metrics, the benchmark baseline with a
+  regression gate
 - supply-chain verification from day one: cargo-vet (with public audit-store
   imports and certified direct dependencies) and cargo-deny
 - release machinery: installers with checksum verification, the
@@ -101,35 +157,19 @@ installers, `docs/release/RELEASE-CHECKLIST.md` documents the pipeline):
 ```sh
 # Linux x86_64 — downloads the static musl binary, verifies SHA-256,
 # installs to ~/.local/bin/vaultline
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v1.0.0/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.0/install.sh)"
 
 # or a pinned version / mirror
-sh scripts/install.sh 1.0.0
+sh scripts/install.sh 2.0.0
 ```
 
 ```powershell
 # Windows x86_64 — same contract, installs under %LOCALAPPDATA%\Programs
-powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 2.0.0
 ```
 
 The only runtime requirement is a restic binary (plus the dump tools a
 definition's databases need — docs/cli.md's tool table).
-
-## Quick start
-
-```sh
-cargo build --release
-
-# create a template configuration
-./target/release/vaultline init --name my-app
-
-# fill in your application's paths, then check it
-./target/release/vaultline validate
-
-# back it up (restic on PATH, password in the referenced env var)
-RESTIC_PASSWORD_MY_APP=... ./target/release/vaultline backup run
-./target/release/vaultline backup list
-```
 
 Exit codes: `0` success · `1` operational failure · `2` usage/config error.
 Logs are JSON lines on stderr; stdout carries machine-readable command output.
@@ -137,10 +177,11 @@ Logs are JSON lines on stderr; stdout carries machine-readable command output.
 ## Documentation
 
 - [docs/index.md](docs/index.md) — the documentation tree
+- [docs/vps.md](docs/vps.md) — VPS setup: SFTP storage, scheduling, logs
 - [docs/disaster-recovery.md](docs/disaster-recovery.md) — the VPS-disappears runbook
 - [docs/adr/](docs/adr/) — architecture decision records
 - [docs/architecture.md](docs/architecture.md) — design and crate layout
-- [docs/config.md](docs/config.md) — the `vaultline.toml` reference
+- [docs/config.md](docs/config.md) — the `vaultline.yml` reference
 - [docs/cli.md](docs/cli.md) — commands, exit codes, output contracts
 - [docs/security.md](docs/security.md) — the threat model
 - [docs/testing.md](docs/testing.md) — the test strategy

@@ -21,20 +21,21 @@ CLI layer, never inside the model.
 
 One internal representation shared by every feature (configuration,
 snapshot manifests, and the state file): `Application` and
-`BackupSnapshot` in `vaultline-core::model`. The TOML wire format
-(`vaultline-core::config`) is a projection of the model: parse strict
-(`deny_unknown_fields`), validate everything (cross-references, name
-rules, per-backend required fields, retention sanity), convert. Validation
-aggregates **all** failures — diagnostics explain, never first-error-only.
+`BackupSnapshot` in `vaultline-core::model`. The YAML wire format
+(`vaultline-core::config`, noyalib since 2.0.0 — ADR-010) is a projection
+of the model: parse strict (`deny_unknown_fields`, duplicate keys
+rejected), validate everything (cross-references, name rules, per-backend
+required fields, retention sanity), convert. Validation aggregates **all**
+failures — diagnostics explain, never first-error-only.
 
 ## Configuration as data
 
-`vaultline.toml` is a validated, typed document with clear provenance:
-unknown fields are rejected at parse time with the parser's line/column
-span; semantic rules are rejected at validation time with the offending
-field path. The same rules serve `validate` and `init` (the template is
-re-validated at write time — an invalid template is a bug, not a user
-problem).
+`vaultline.yml` is a validated, typed document with clear provenance:
+unknown fields and duplicate keys are rejected at parse time with the
+parser's line/column span; semantic rules are rejected at validation time
+with the offending field path. The same rules serve `validate` and `init`
+(the template is re-validated at write time — an invalid template is a
+bug, not a user problem).
 
 ## Error handling
 

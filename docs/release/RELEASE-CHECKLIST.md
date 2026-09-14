@@ -90,7 +90,7 @@ git tag -a v0.9.0 -m "vaultline 0.9.0"
 - [ ] Download the release binary on a machine that did not build it;
       verify the checksum against the published `SHA256SUMS`.
 - [ ] `vaultline version` on the downloaded binary reports the release
-      version; `init` + `validate` complete.
+      version; `init --template local` + `validate` complete.
 
 ## 6. After the release
 

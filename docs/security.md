@@ -21,7 +21,7 @@ threat → boundary → defense → status.
   backup tooling, or repository access.
 - **Boundary**: the configuration file and the process environment.
 - **Defense**: credentials are environment-variable *names* in
-  `vaultline.toml`, never literals; the validator enforces it. Config
+  `vaultline.yml`, never literals; the validator enforces it. Config
   references (`.env` files) are recorded in manifests as pointers, never
   copied into backups. Database credentials never reach argv: PostgreSQL
   dumps authenticate through a temporary PGPASSFILE (0600 on Unix,
