@@ -44,7 +44,7 @@ fn sqlite3(args: &[&str]) -> std::process::Output {
     Command::new(bin).args(args).output().expect("sqlite3 runs")
 }
 
-fn toml_path(p: &Path) -> String {
+fn yaml_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "/")
 }
 
@@ -75,36 +75,41 @@ impl Fixture {
         assert!(create.status.success(), "sqlite3 create failed");
         let repo_parent = dir.path().join("repos");
         let restore_target = dir.path().join("restored");
-        let config = dir.path().join("vaultline.toml");
+        let config = dir.path().join("vaultline.yml");
+        // `restore` is the LAST key: the tests below extend the fixture by
+        // appending to the steps sequence at the end of the file.
         let contents = format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[[application.databases]]
-name = "appdb"
-kind = "sqlite"
-path = "{db}"
-consistency = {{ logical = {{ format = "sql" }} }}
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
-[[application.restore.steps]]
-restore_database = {{ database = "appdb", target_database = "{restore_target}/restored.db" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  databases:
+    - name: appdb
+      kind: sqlite
+      path: "{db}"
+      consistency:
+        logical:
+          format: sql
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
+      - restore_database: {{ database: appdb, target_database: "{restore_target}/restored.db" }}
 "#,
-            uploads = toml_path(&uploads),
-            db = toml_path(&db_path),
-            repo_parent = toml_path(&repo_parent),
-            restore_target = toml_path(&restore_target),
+            uploads = yaml_path(&uploads),
+            db = yaml_path(&db_path),
+            repo_parent = yaml_path(&repo_parent),
+            restore_target = yaml_path(&restore_target),
         );
         std::fs::write(&config, contents).expect("config");
         Self {
@@ -248,13 +253,12 @@ fn cross_platform_restore_lands_at_the_mapped_target() {
     let mapped_root = fixture._dir.path().join("mapped");
     let extra = format!(
         r#"
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "/srv/app/uploads" }}
-[[application.restore.path_map]]
-from = "/srv"
-to = "{mapped}"
+      - restore_files: {{ source: uploads, target: /srv/app/uploads }}
+    path_map:
+      - from: /srv
+        to: {mapped}
 "#,
-        mapped = toml_path(&mapped_root),
+        mapped = yaml_path(&mapped_root),
     );
     let contents = std::fs::read_to_string(&fixture.config).expect("config") + &extra;
     std::fs::write(&fixture.config, contents).expect("config");
@@ -301,18 +305,17 @@ fn cli_path_map_overrides_the_configuration_on_a_tie() {
     let from_cli = fixture._dir.path().join("from-cli");
     let extra = format!(
         r#"
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "/srv/app/uploads" }}
-[[application.restore.path_map]]
-from = "/srv"
-to = "{from_config}"
+      - restore_files: {{ source: uploads, target: /srv/app/uploads }}
+    path_map:
+      - from: /srv
+        to: {from_config}
 "#,
-        from_config = toml_path(&from_config),
+        from_config = yaml_path(&from_config),
     );
     let contents = std::fs::read_to_string(&fixture.config).expect("config") + &extra;
     std::fs::write(&fixture.config, contents).expect("config");
 
-    let cli_entry = format!("/srv={}", toml_path(&from_cli));
+    let cli_entry = format!("/srv={}", yaml_path(&from_cli));
     vaultline()
         .args(["restore", "latest", "--config"])
         .arg(&fixture.config)
@@ -403,9 +406,7 @@ fn restore_polls_the_health_endpoint() {
     });
 
     let contents = std::fs::read_to_string(&fixture.config).expect("config")
-        + &format!(
-            "[[application.restore.steps]]\nwait_healthy = {{ url = \"http://127.0.0.1:{port}/health\" }}\n"
-        );
+        + &format!("      - wait_healthy: {{ url: \"http://127.0.0.1:{port}/health\" }}\n");
     std::fs::write(&fixture.config, contents).expect("config");
     fixture.backup();
 
@@ -436,7 +437,7 @@ fn verify_reaches_l4_and_records_it() {
     // Policy level 4.
     let contents = std::fs::read_to_string(&fixture.config)
         .expect("config")
-        .replace("level = 2", "level = 4");
+        .replace("level: 2", "level: 4");
     std::fs::write(&fixture.config, contents).expect("config");
     fixture.backup();
 
@@ -523,7 +524,7 @@ fn verify_reaches_l5_for_sqlite() {
     let fixture = Fixture::new();
     let contents = std::fs::read_to_string(&fixture.config)
         .expect("config")
-        .replace("level = 2", "level = 5");
+        .replace("level: 2", "level: 5");
     std::fs::write(&fixture.config, contents).expect("config");
     fixture.backup();
 
@@ -575,27 +576,28 @@ fn postgresql_restore_round_trip() {
     // restore procedure targeting a second database on the same server.
     let base = format!(
         r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
-[[application.restore.steps]]
-restore_database = {{ database = "main", target_database = "test2" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
+      - restore_database: {{ database: main, target_database: test2 }}
 "#,
-        uploads = toml_path(&fixture.uploads),
-        repo_parent = toml_path(fixture.repo.parent().expect("repo parent")),
-        restore_target = toml_path(&fixture.restore_target),
+        uploads = yaml_path(&fixture.uploads),
+        repo_parent = yaml_path(fixture.repo.parent().expect("repo parent")),
+        restore_target = yaml_path(&fixture.restore_target),
     );
 
     let postgres = testcontainers_modules::postgres::Postgres::default();
@@ -648,7 +650,7 @@ restore_database = {{ database = "main", target_database = "test2" }}
         format!("postgresql://postgres:postgres@127.0.0.1:{port}/postgres")
     };
     let contents = format!(
-        "{base}\n[[application.databases]]\nname = \"main\"\nkind = \"postgresql\"\nurl_env = \"TEST_DATABASE_URL\"\nconsistency = {{ logical = {{ format = \"custom\" }} }}\n",
+        "{base}\n  databases:\n    - name: main\n      kind: postgresql\n      url_env: TEST_DATABASE_URL\n      consistency:\n        logical:\n          format: custom\n",
     );
     std::fs::write(&fixture.config, contents).expect("config");
 
@@ -729,27 +731,28 @@ fn mysql_restore_round_trip() {
     let fixture = Fixture::new();
     let base = format!(
         r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
-[[application.restore.steps]]
-restore_database = {{ database = "main", target_database = "test2" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
+      - restore_database: {{ database: main, target_database: test2 }}
 "#,
-        uploads = toml_path(&fixture.uploads),
-        repo_parent = toml_path(fixture.repo.parent().expect("repo parent")),
-        restore_target = toml_path(&fixture.restore_target),
+        uploads = yaml_path(&fixture.uploads),
+        repo_parent = yaml_path(fixture.repo.parent().expect("repo parent")),
+        restore_target = yaml_path(&fixture.restore_target),
     );
 
     let mysql = testcontainers_modules::mysql::Mysql::default();
@@ -792,7 +795,7 @@ restore_database = {{ database = "main", target_database = "test2" }}
         format!("mysql://root@127.0.0.1:{port}/test")
     };
     let contents = format!(
-        "{base}\n[[application.databases]]\nname = \"main\"\nkind = \"mysql\"\nurl_env = \"TEST_DATABASE_URL\"\nconsistency = {{ logical = {{ format = \"sql\" }} }}\n",
+        "{base}\n  databases:\n    - name: main\n      kind: mysql\n      url_env: TEST_DATABASE_URL\n      consistency:\n        logical:\n          format: sql\n",
     );
     std::fs::write(&fixture.config, contents).expect("config");
 
@@ -882,27 +885,28 @@ fn mariadb_restore_round_trip() {
     let fixture = Fixture::new();
     let base = format!(
         r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
-[[application.restore.steps]]
-restore_database = {{ database = "main", target_database = "test2" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
+      - restore_database: {{ database: main, target_database: test2 }}
 "#,
-        uploads = toml_path(&fixture.uploads),
-        repo_parent = toml_path(fixture.repo.parent().expect("repo parent")),
-        restore_target = toml_path(&fixture.restore_target),
+        uploads = yaml_path(&fixture.uploads),
+        repo_parent = yaml_path(fixture.repo.parent().expect("repo parent")),
+        restore_target = yaml_path(&fixture.restore_target),
     );
 
     let mariadb = testcontainers_modules::mariadb::Mariadb::default();
@@ -952,7 +956,7 @@ restore_database = {{ database = "main", target_database = "test2" }}
         "mysql://root@localhost:3306/test".to_string()
     };
     let contents = format!(
-        "{base}\n[[application.databases]]\nname = \"main\"\nkind = \"mariadb\"\nurl_env = \"TEST_DATABASE_URL\"\nconsistency = {{ logical = {{ format = \"sql\" }} }}\n",
+        "{base}\n  databases:\n    - name: main\n      kind: mariadb\n      url_env: TEST_DATABASE_URL\n      consistency:\n        logical:\n          format: sql\n",
     );
     std::fs::write(&fixture.config, contents).expect("config");
 
@@ -1168,10 +1172,19 @@ fn restore_step_referencing_an_uncaptured_source_is_named() {
     ]);
     assert!(create.status.success(), "sqlite3 create failed");
     let mut config = std::fs::read_to_string(&fixture.config).expect("config");
+    // The second database joins the existing `databases` sequence (which
+    // sits just above the `storage` mapping); the restore step joins the
+    // steps sequence at the end of the file.
+    config = config.replace(
+        "  storage:\n",
+        &format!(
+            "    - name: appdb2\n      kind: sqlite\n      path: \"{db}\"\n      consistency:\n        logical:\n          format: sql\n  storage:\n",
+            db = yaml_path(&second_db),
+        ),
+    );
     config.push_str(&format!(
-        "\n[[application.databases]]\nname = \"appdb2\"\nkind = \"sqlite\"\npath = \"{db}\"\nconsistency = {{ logical = {{ format = \"sql\" }} }}\n[[application.restore.steps]]\nrestore_database = {{ database = \"appdb2\", target_database = \"{target}/restored2.db\" }}\n",
-        db = toml_path(&second_db),
-        target = toml_path(&fixture.restore_target),
+        "\n      - restore_database: {{ database: appdb2, target_database: \"{target}/restored2.db\" }}\n",
+        target = yaml_path(&fixture.restore_target),
     ));
     std::fs::write(&fixture.config, config).expect("config");
 
@@ -1308,30 +1321,32 @@ fn a_single_file_source_restores() {
     std::fs::write(&payload, "solo file").expect("payload");
     let repo_parent = dir.path().join("repos");
     let target = dir.path().join("restored");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{payload}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 1
-[application.verification]
-level = 1
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{target}/uploads" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{payload}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 1
+  verification:
+    level: 1
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{target}/uploads" }}
 "#,
-            payload = toml_path(&payload),
-            repo_parent = toml_path(&repo_parent),
-            target = toml_path(&target),
+            payload = yaml_path(&payload),
+            repo_parent = yaml_path(&repo_parent),
+            target = yaml_path(&target),
         ),
     )
     .expect("config");

@@ -40,7 +40,7 @@ fn sqlite3(args: &[&str]) -> std::process::Output {
     Command::new(bin).args(args).output().expect("sqlite3 runs")
 }
 
-fn toml_path(p: &Path) -> String {
+fn yaml_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "/")
 }
 
@@ -153,42 +153,45 @@ impl L6Fixture {
         // The rehearsed path: {restore_target}/uploads/hello.txt remapped
         // under the rehearsal root — the check asserts it (relative to its
         // CWD, which is the rehearsal root).
-        let config = dir.path().join("vaultline.toml");
+        let config = dir.path().join("vaultline.yml");
         let contents = format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[[application.databases]]
-name = "appdb"
-kind = "sqlite"
-path = "{db}"
-consistency = {{ logical = {{ format = "sql" }} }}
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 6
-[[application.verification.app_checks]]
-name = "uploads-present"
-command = "{check_command}"
-[application.rehearsal]
-target = "{rehearsal_root}"
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
-[[application.restore.steps]]
-restore_database = {{ database = "appdb", target_database = "{restore_target}/restored.db" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  databases:
+    - name: appdb
+      kind: sqlite
+      path: "{db}"
+      consistency:
+        logical:
+          format: sql
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 6
+    app_checks:
+      - name: uploads-present
+        command: "{check_command}"
+  rehearsal:
+    target: "{rehearsal_root}"
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
+      - restore_database: {{ database: appdb, target_database: "{restore_target}/restored.db" }}
 "#,
-            uploads = toml_path(&uploads),
-            db = toml_path(&db_path),
-            repo_parent = toml_path(&repo_parent),
-            restore_target = toml_path(&restore_target),
-            rehearsal_root = toml_path(&rehearsal_root),
+            uploads = yaml_path(&uploads),
+            db = yaml_path(&db_path),
+            repo_parent = yaml_path(&repo_parent),
+            restore_target = yaml_path(&restore_target),
+            rehearsal_root = yaml_path(&rehearsal_root),
             check_command = check_command,
         );
         std::fs::write(&config, contents).expect("config");
@@ -315,10 +318,13 @@ fn schedule_run_at_l6_rehearses() {
     // rehearsal; the schedules make the jobs due).
     let mut config = std::fs::read_to_string(&fixture.config).expect("config");
     config = config.replace(
-        "name = \"thornwa\"\n",
-        "name = \"thornwa\"\nschedule = \"0 3 * * *\"\n",
+        "  name: thornwa\n",
+        "  name: thornwa\n  schedule: \"0 3 * * *\"\n",
     );
-    config = config.replace("level = 6\n", "level = 6\nschedule = \"0 3 * * 1\"\n");
+    config = config.replace(
+        "    level: 6\n",
+        "    level: 6\n    schedule: \"0 3 * * 1\"\n",
+    );
     std::fs::write(&fixture.config, config).expect("config");
 
     vaultline()
@@ -379,7 +385,7 @@ fn prune_removes_forgotten_rehearsal_directories() {
 
     // keep_last 1: the older snapshot is forgotten WITH its rehearsal.
     let mut config = std::fs::read_to_string(&fixture.config).expect("config");
-    config = config.replace("keep_last = 14", "keep_last = 1");
+    config = config.replace("keep_last: 14", "keep_last: 1");
     std::fs::write(&fixture.config, config).expect("config");
     vaultline()
         .args(["backup", "prune", "--config"])
@@ -432,30 +438,32 @@ fn malicious_symlink_does_not_escape() {
 
     let repo_parent = dir.path().join("repos");
     let restore_target = dir.path().join("restored");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 1
-[[application.restore.steps]]
-restore_files = {{ source = "uploads", target = "{restore_target}/uploads" }}
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 1
+  restore:
+    steps:
+      - restore_files: {{ source: uploads, target: "{restore_target}/uploads" }}
 "#,
-            uploads = toml_path(&uploads),
-            repo_parent = toml_path(&repo_parent),
-            restore_target = toml_path(&restore_target),
+            uploads = yaml_path(&uploads),
+            repo_parent = yaml_path(&repo_parent),
+            restore_target = yaml_path(&restore_target),
         ),
     )
     .expect("config");
@@ -505,27 +513,28 @@ fn corrupt_repository_records_l1_honestly() {
     std::fs::create_dir_all(&uploads).expect("uploads dir");
     std::fs::write(uploads.join("hello.txt"), "hello world").expect("file");
     let repo_parent = dir.path().join("repos");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
 "#,
-            uploads = toml_path(&uploads),
-            repo_parent = toml_path(&repo_parent),
+            uploads = yaml_path(&uploads),
+            repo_parent = yaml_path(&repo_parent),
         ),
     )
     .expect("config");
@@ -614,27 +623,28 @@ fn failed_dump_never_prints_the_password() {
     std::fs::create_dir_all(&uploads).expect("uploads dir");
     std::fs::write(uploads.join("hello.txt"), "hello world").expect("file");
     let repo_parent = dir.path().join("repos");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 1
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 1
 "#,
-            uploads = toml_path(&uploads),
-            repo_parent = toml_path(&repo_parent),
+            uploads = yaml_path(&uploads),
+            repo_parent = yaml_path(&repo_parent),
         ),
     )
     .expect("config");
@@ -653,10 +663,10 @@ level = 1
     let secret_password = "sup3rs3cr3t-pw-XYZ";
     let db_url = format!("postgresql://postgres:{secret_password}@{host}:{port}/postgres");
 
-    let mut config_contents = std::fs::read_to_string(&config).expect("config");
-    config_contents.push_str(
-        "\n[[application.databases]]\nname = \"main\"\nkind = \"postgresql\"\nurl_env = \"TEST_DATABASE_URL\"\nconsistency = { logical = { format = \"custom\" } }\n",
-    );
+    let databases = "  databases:\n    - name: main\n      kind: postgresql\n      url_env: TEST_DATABASE_URL\n      consistency:\n        logical:\n          format: custom\n";
+    let config_contents = std::fs::read_to_string(&config)
+        .expect("config")
+        .replace("  retention:\n", &format!("{databases}  retention:\n"));
     std::fs::write(&config, config_contents).expect("config");
 
     let mut command = vaultline();

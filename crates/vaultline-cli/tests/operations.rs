@@ -27,23 +27,25 @@ fn op_cmd() -> Option<assert_cmd::Command> {
 /// The fixture: a config with a daily backup schedule, a weekday
 /// verification schedule, keep_last 2 retention, one files source.
 const CONFIG: &str = r#"
-[application]
-name = "thornwa"
-schedule = "0 3 * * *"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 2
-[application.verification]
-level = 3
-schedule = "0 3 * * 1"
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/thornwa/uploads" }
+application:
+  name: thornwa
+  schedule: "0 3 * * *"
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 2
+  verification:
+    level: 3
+    schedule: "0 3 * * 1"
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: /srv/thornwa/uploads }
 "#;
 
 struct Fixture {
@@ -59,11 +61,11 @@ impl Fixture {
         std::fs::create_dir_all(&uploads).expect("uploads dir");
         std::fs::write(uploads.join("hello.txt"), "hello world").expect("file");
         let repo_parent = dir.path().join("repos");
-        let config = dir.path().join("vaultline.toml");
-        let toml_path = |p: &Path| p.display().to_string().replace('\\', "/");
+        let config = dir.path().join("vaultline.yml");
+        let yaml_path = |p: &Path| p.display().to_string().replace('\\', "/");
         let contents = CONFIG
-            .replace("{uploads}", &toml_path(&uploads))
-            .replace("{repo_parent}", &toml_path(&repo_parent));
+            .replace("{uploads}", &yaml_path(&uploads))
+            .replace("{repo_parent}", &yaml_path(&repo_parent));
         std::fs::write(&config, contents).expect("config");
         Self {
             _dir: dir,
@@ -465,9 +467,9 @@ fn timer_generate_writes_unit_files() {
     let no_schedule_dir = fixture._dir.path().join("no-schedule");
     std::fs::create_dir_all(&no_schedule_dir).expect("dir");
     let mut config = std::fs::read_to_string(&fixture.config).expect("config");
-    config = config.replace("schedule = \"0 3 * * *\"\n", "");
-    config = config.replace("schedule = \"0 3 * * 1\"\n", "");
-    let no_schedule_config = no_schedule_dir.join("vaultline.toml");
+    config = config.replace("  schedule: \"0 3 * * *\"\n", "");
+    config = config.replace("    schedule: \"0 3 * * 1\"\n", "");
+    let no_schedule_config = no_schedule_dir.join("vaultline.yml");
     std::fs::write(&no_schedule_config, config).expect("write");
     let mut refused = vaultline();
     fixture.envs(&mut refused);
@@ -630,15 +632,11 @@ fn vanished_source_aborts_the_backup() {
         return;
     };
     let fixture = Fixture::new();
-    // Append a second files source that does not exist.
+    // Append a second files source that does not exist (the fixture's
+    // files sequence is the block just above the storage mapping).
+    let vanished = "      - name: vanished\n        paths: [\"/definitely/not/here-vaultline\"]\n";
     let mut config = std::fs::read_to_string(&fixture.config).expect("config");
-    config.push_str(
-        "
-[[application.sources.files]]
-name = \"vanished\"
-paths = [\"/definitely/not/here-vaultline\"]
-",
-    );
+    config = config.replace("  storage:\n", &format!("{vanished}  storage:\n"));
     std::fs::write(&fixture.config, config).expect("config");
 
     cmd.args(["backup", "run", "--config"]).arg(&fixture.config);
@@ -668,26 +666,27 @@ paths = [\"/definitely/not/here-vaultline\"]
 #[test]
 fn validate_rejects_bad_schedules() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     let write = |contents: &str| std::fs::write(&config, contents).expect("write");
 
     let base = |schedule: &str| {
         format!(
             r#"
-[application]
-name = "sched-app"
-schedule = "{schedule}"
-[[application.sources.files]]
-name = "uploads"
-paths = ["/srv/uploads"]
-[application.storage]
-kind = "local"
-path = "/var/backups/sched-app"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: sched-app
+  schedule: "{schedule}"
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/uploads"]
+  storage:
+    kind: local
+    path: /var/backups/sched-app
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#
         )
     };

@@ -27,26 +27,28 @@ fn backup_cmd() -> Option<assert_cmd::Command> {
 }
 
 const CONFIG: &str = r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-excludes = ["**/*.tmp"]
-[[application.sources.config_refs]]
-name = "env"
-path = "{secret_file}"
-note = "secrets — reference only"
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/thornwa/uploads" }
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+        excludes: ["**/*.tmp"]
+    config_refs:
+      - name: env
+        path: "{secret_file}"
+        note: "secrets — reference only"
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: /srv/thornwa/uploads }
 "#;
 
 struct Fixture {
@@ -66,14 +68,15 @@ impl Fixture {
         let secret_file = dir.path().join(".env");
         std::fs::write(&secret_file, "DATABASE_URL=super-secret").expect("env file");
         let repo_parent = dir.path().join("repos");
-        let config = dir.path().join("vaultline.toml");
-        // Forward slashes: backslashes are TOML escape characters, and
-        // restic accepts forward-slash paths on Windows.
-        let toml_path = |p: &Path| p.display().to_string().replace('\\', "/");
+        let config = dir.path().join("vaultline.yml");
+        // Forward slashes: backslashes are YAML escape characters in
+        // double-quoted scalars, and restic accepts forward-slash paths on
+        // Windows.
+        let yaml_path = |p: &Path| p.display().to_string().replace('\\', "/");
         let contents = CONFIG
-            .replace("{uploads}", &toml_path(&uploads))
-            .replace("{secret_file}", &toml_path(&secret_file))
-            .replace("{repo_parent}", &toml_path(&repo_parent));
+            .replace("{uploads}", &yaml_path(&uploads))
+            .replace("{secret_file}", &yaml_path(&secret_file))
+            .replace("{repo_parent}", &yaml_path(&repo_parent));
         std::fs::write(&config, contents).expect("config");
         Self {
             _dir: dir,
@@ -329,17 +332,18 @@ fn git_mirror_source_is_captured() {
     git(&["add", "code.txt"], &remote);
     git(&["commit", "-q", "-m", "initial"], &remote);
 
-    let contents = std::fs::read_to_string(&fixture.config).expect("config")
-        + &format!(
-            r#"
-[[application.sources.git]]
-name = "code"
-remote = "{}"
-reference = "master"
-capture = "mirror"
+    let git_source = format!(
+        r#"    git:
+      - name: code
+        remote: "{}"
+        reference: master
+        capture: mirror
 "#,
-            remote.display().to_string().replace('\\', "/")
-        );
+        remote.display().to_string().replace('\\', "/")
+    );
+    let contents = std::fs::read_to_string(&fixture.config)
+        .expect("config")
+        .replace("  sources:\n", &format!("  sources:\n{git_source}"));
     std::fs::write(&fixture.config, contents).expect("config");
 
     cmd.args(["backup", "run", "--config"])
@@ -380,17 +384,22 @@ fn quiesce_rule_runs_before_capture() {
         let script = format!("echo quiesced > '{}'", marker.display());
         ("sh", vec!["-c".to_string(), script])
     };
+    // Single-quoted YAML scalars keep backslashes literal (a double-quoted
+    // scalar would read `\U` as an escape); an embedded single quote is
+    // escaped by doubling it.
+    let scalar = |value: &str| format!("'{}'", value.replace('\'', "''"));
     let quiesce_block = format!(
-        "quiesce = {{ command = \"{command}\", args = [{args}] }}",
+        "excludes: [\"**/*.tmp\"]\n        quiesce:\n          command: {command}\n          args: [{args}]",
+        command = scalar(command),
         args = args
             .iter()
-            .map(|a| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")))
+            .map(|a| scalar(a))
             .collect::<Vec<_>>()
             .join(", "),
     );
     let contents = std::fs::read_to_string(&fixture.config)
         .expect("config")
-        .replace("excludes = [\"**/*.tmp\"]", &quiesce_block);
+        .replace("excludes: [\"**/*.tmp\"]", &quiesce_block);
     std::fs::write(&fixture.config, contents).expect("config");
 
     cmd.args(["backup", "run", "--config"])

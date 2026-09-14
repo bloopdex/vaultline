@@ -115,26 +115,27 @@ impl Fixture {
         std::fs::create_dir_all(&uploads).expect("uploads dir");
         std::fs::write(uploads.join("hello.txt"), "hello world").expect("file");
         let repo_parent = dir.path().join("repos");
-        let config = dir.path().join("vaultline.toml");
-        let toml_path = |p: &Path| p.display().to_string().replace('\\', "/");
+        let config = dir.path().join("vaultline.yml");
+        let yaml_path = |p: &Path| p.display().to_string().replace('\\', "/");
         let contents = format!(
             r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "local"
-path = "{repo_parent}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 2
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: local
+    path: "{repo_parent}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 2
 "#,
-            uploads = toml_path(&uploads),
-            repo_parent = toml_path(&repo_parent),
+            uploads = yaml_path(&uploads),
+            repo_parent = yaml_path(&repo_parent),
         );
         std::fs::write(&config, contents).expect("config");
         Self {
@@ -183,11 +184,13 @@ fn sqlite_database_is_dumped_verified_and_restorable() {
         &fixture.config,
         &format!(
             r#"
-[[application.databases]]
-name = "appdb"
-kind = "sqlite"
-path = "{}"
-consistency = {{ logical = {{ format = "sql" }} }}
+  databases:
+    - name: appdb
+      kind: sqlite
+      path: "{}"
+      consistency:
+        logical:
+          format: sql
 "#,
             db_path.display().to_string().replace('\\', "/")
         ),
@@ -259,21 +262,23 @@ fn sqlite_dump_excludes_the_live_database() {
     // half: sqlite requires format = "sql" (the backup API only produces
     // plain SQL), so no custom-format sqlite dump can slip through.
     let contents = r#"
-[application]
-name = "sqlite-app"
-[[application.databases]]
-name = "db"
-kind = "sqlite"
-path = "/srv/app/app.db"
-consistency = { logical = { format = "custom" } }
-[application.storage]
-kind = "local"
-path = "/var/backups/sqlite-app"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: sqlite-app
+  databases:
+    - name: db
+      kind: sqlite
+      path: /srv/app/app.db
+      consistency:
+        logical:
+          format: custom
+  storage:
+    kind: local
+    path: /var/backups/sqlite-app
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#;
     let err = vaultline_core::config::parse_str(contents).expect("parses");
     let outcome = vaultline_core::config::validate(err);
@@ -349,11 +354,13 @@ fn postgresql_database_is_dumped_and_recorded() {
     append_database(
         &fixture.config,
         r#"
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "TEST_DATABASE_URL"
-consistency = { logical = { format = "custom" } }
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: TEST_DATABASE_URL
+      consistency:
+        logical:
+          format: custom
 "#,
     );
 
@@ -432,9 +439,9 @@ fn s3_compatible_storage_backs_up_into_minio() {
     let contents = std::fs::read_to_string(&fixture.config)
         .expect("config")
         .replace(
-            "[application.storage]\nkind = \"local\"",
+            "    kind: local\n",
             &format!(
-                "[application.storage]\nkind = \"s3\"\nendpoint = \"http://localhost:{port}\"\nbucket = \"backups\"\naccess_key_env = \"MINIO_KEY\"\nsecret_key_env = \"MINIO_SECRET\""
+                "    kind: s3\n    endpoint: \"http://localhost:{port}\"\n    bucket: backups\n    access_key_env: MINIO_KEY\n    secret_key_env: MINIO_SECRET\n"
             ),
         );
     std::fs::write(&fixture.config, contents).expect("config");
@@ -484,11 +491,13 @@ fn missing_database_url_env_fails_fast() {
     append_database(
         &fixture.config,
         r#"
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "MISSING_DB_URL"
-consistency = { logical = { format = "custom" } }
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: MISSING_DB_URL
+      consistency:
+        logical:
+          format: custom
 "#,
     );
     vaultline()
@@ -519,9 +528,9 @@ fn direct_volume_host_path_is_captured() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{}"
-capture = "direct"
+  volumes:
+    - name: "{}"
+      capture: direct
 "#,
             volume_dir.display().to_string().replace('\\', "/")
         ),
@@ -629,9 +638,9 @@ fn named_docker_volume_direct_capture() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{volume_name}"
-capture = "direct"
+  volumes:
+    - name: "{volume_name}"
+      capture: direct
 "#
         ),
     );
@@ -686,12 +695,13 @@ fn sidecar_capture_copies_the_volume_into_the_snapshot() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{volume}"
-capture = "sidecar"
-image = "alpine"
-[[application.restore.steps]]
-restore_volume = {{ volume = "{volume}" }}
+  volumes:
+    - name: "{volume}"
+      capture: sidecar
+      image: "alpine"
+  restore:
+    steps:
+      - restore_volume: {{ volume: "{volume}" }}
 "#,
             volume = volume.display().to_string().replace('\\', "/"),
         ),
@@ -789,12 +799,13 @@ fn pause_first_capture_pauses_and_unpauses_the_writer() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{volume}"
-capture = "pause-first"
-container = "{writer}"
-[[application.restore.steps]]
-restore_volume = {{ volume = "{volume}" }}
+  volumes:
+    - name: "{volume}"
+      capture: pause-first
+      container: "{writer}"
+  restore:
+    steps:
+      - restore_volume: {{ volume: "{volume}" }}
 "#,
             volume = volume.display().to_string().replace('\\', "/"),
         ),
@@ -888,10 +899,10 @@ fn pause_guard_unpauses_even_when_the_capture_fails() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{missing}"
-capture = "pause-first"
-container = "{writer}"
+  volumes:
+    - name: "{missing}"
+      capture: pause-first
+      container: "{writer}"
 "#,
             missing = missing.display().to_string().replace('\\', "/"),
         ),
@@ -933,26 +944,28 @@ container = "{writer}"
 #[test]
 fn garbage_pgdump_output_fails_the_capture() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "TEST_DATABASE_URL"
-consistency = {{ logical = {{ format = "custom" }} }}
-[application.storage]
-kind = "local"
-path = "{repos}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 1
-[application.verification]
-level = 1
+application:
+  name: thornwa
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: TEST_DATABASE_URL
+      consistency:
+        logical:
+          format: custom
+  storage:
+    kind: local
+    path: "{repos}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 1
+  verification:
+    level: 1
 "#,
             repos = dir
                 .path()
@@ -1027,10 +1040,10 @@ fn pause_first_proceeds_when_the_writer_is_stopped() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{volume}"
-capture = "pause-first"
-container = "{writer}"
+  volumes:
+    - name: "{volume}"
+      capture: pause-first
+      container: "{writer}"
 "#,
             volume = volume.display().to_string().replace('\\', "/"),
         ),
@@ -1052,26 +1065,28 @@ container = "{writer}"
 #[test]
 fn missing_pgdump_dependency_is_named() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = dir.path().join("vaultline.toml");
+    let config = dir.path().join("vaultline.yml");
     std::fs::write(
         &config,
         format!(
             r#"
-[application]
-name = "thornwa"
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "TEST_DATABASE_URL"
-consistency = {{ logical = {{ format = "custom" }} }}
-[application.storage]
-kind = "local"
-path = "{repos}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 1
-[application.verification]
-level = 1
+application:
+  name: thornwa
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: TEST_DATABASE_URL
+      consistency:
+        logical:
+          format: custom
+  storage:
+    kind: local
+    path: "{repos}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 1
+  verification:
+    level: 1
 "#,
             repos = dir
                 .path()
@@ -1145,11 +1160,12 @@ fn docker_volume_restores_through_the_reverse_sidecar() {
         &fixture.config,
         &format!(
             r#"
-[[application.volumes]]
-name = "{volume}"
-capture = "sidecar"
-[[application.restore.steps]]
-restore_volume = {{ volume = "{volume}" }}
+  volumes:
+    - name: "{volume}"
+      capture: sidecar
+  restore:
+    steps:
+      - restore_volume: {{ volume: "{volume}" }}
 "#,
         ),
     );

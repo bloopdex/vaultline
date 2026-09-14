@@ -190,34 +190,35 @@ fn sftp_storage_backs_up_over_ssh() {
     std::fs::create_dir_all(&uploads).expect("uploads");
     std::fs::write(uploads.join("payload.txt"), "over ssh").expect("payload");
 
-    let config_path = dir.path().join("vaultline.toml");
-    let toml_path = |p: &Path| p.display().to_string().replace('\\', "/");
+    let config_path = dir.path().join("vaultline.yml");
+    let yaml_path = |p: &Path| p.display().to_string().replace('\\', "/");
     let config = format!(
         r#"
-[application]
-name = "thornwa"
-[[application.sources.files]]
-name = "uploads"
-paths = ["{uploads}"]
-[application.storage]
-kind = "sftp"
-host = "127.0.0.1"
-port = {port}
-user = "vaultline-backup"
-# The repository directory on the server (created in the setup step,
-# owned by the backup user).
-path = "/home/vaultline-backup/uploads"
-key_file = "{key}"
-known_hosts = "{known_hosts}"
-password_env = "VAULTLINE_TEST_PASSWORD"
-[application.retention]
-keep_last = 14
-[application.verification]
-level = 1
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["{uploads}"]
+  storage:
+    kind: sftp
+    host: 127.0.0.1
+    port: {port}
+    user: vaultline-backup
+    # The repository directory on the server (created in the setup step,
+    # owned by the backup user).
+    path: /home/vaultline-backup/uploads
+    key_file: "{key}"
+    known_hosts: "{known_hosts}"
+    password_env: VAULTLINE_TEST_PASSWORD
+  retention:
+    keep_last: 14
+  verification:
+    level: 1
 "#,
-        uploads = toml_path(&uploads),
-        key = toml_path(&key),
-        known_hosts = toml_path(&known_hosts),
+        uploads = yaml_path(&uploads),
+        key = yaml_path(&key),
+        known_hosts = yaml_path(&known_hosts),
     );
     std::fs::write(&config_path, config).expect("config");
 
@@ -251,8 +252,8 @@ level = 1
         format!("sftp://vaultline-backup@127.0.0.1:{port}//home/vaultline-backup/uploads/thornwa");
     let sftp_args = format!(
         "sftp.args=-o BatchMode=yes -i '{}' -o 'UserKnownHostsFile={}'",
-        toml_path(&key),
-        toml_path(&known_hosts),
+        yaml_path(&key),
+        yaml_path(&known_hosts),
     );
     let ls = Command::new(restic_bin().expect("restic"))
         .args(["-o", &sftp_args, "-r", &repo_url, "--json", "snapshots"])
