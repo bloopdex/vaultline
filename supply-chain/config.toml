@@ -347,6 +347,11 @@ criteria = "safe-to-deploy"
 version = "0.2.189"
 criteria = "safe-to-deploy"
 
+[[exemptions.libm]]
+version = "0.2.16"
+criteria = "safe-to-deploy"
+notes = "Evolution (YAML round) 2026-09-14: pulled in by noyalib for float parsing. The rust-lang math port; mechanical port updates since the audited 0.2.6. Queued in the standing review backlog."
+
 [[exemptions.litemap]]
 version = "0.8.3"
 criteria = "safe-to-run"
@@ -366,6 +371,11 @@ criteria = "safe-to-deploy"
 [[exemptions.mio]]
 version = "1.2.3"
 criteria = "safe-to-run"
+
+[[exemptions.noyalib]]
+version = "0.0.43"
+criteria = "safe-to-deploy"
+notes = "Evolution (YAML round) 2026-09-14: the configuration parser (ADR-010). Pure Rust with #![forbid(unsafe_code)] (verified at the pinned source); parser budgets probed empirically (alias-bomb ratio heuristic, depth cap) and pinned by tests; exercised by the 2000-round mutation harness and the nightly fuzz job. A full line-by-line audit is queued in the standing review backlog."
 
 [[exemptions.num]]
 version = "0.4.3"
@@ -513,6 +523,11 @@ criteria = "safe-to-deploy"
 
 [[exemptions.ryu]]
 version = "1.0.23"
+criteria = "safe-to-deploy"
+notes = "Evolution (YAML round) 2026-09-14: pulled in by noyalib (fast-float). dtolnay's float formatting, stable for years, no unsafe to speak of. Queued in the standing review backlog."
+
+[[exemptions.ryu]]
+version = "1.0.23"
 criteria = "safe-to-run"
 
 [[exemptions.schannel]]
@@ -534,6 +549,11 @@ criteria = "safe-to-run"
 [[exemptions.security-framework-sys]]
 version = "2.17.0"
 criteria = "safe-to-run"
+
+[[exemptions.serde_ignored]]
+version = "0.1.14"
+criteria = "safe-to-deploy"
+notes = "Evolution (YAML round) 2026-09-14: pulled in by noyalib's strict-deserialise feature (deny_unknown_fields support). dtolnay's serde helper, tiny and stable. Queued in the standing review backlog."
 
 [[exemptions.serde_repr]]
 version = "0.1.21"
@@ -638,18 +658,6 @@ criteria = "safe-to-run"
 [[exemptions.tokio-util]]
 version = "0.7.19"
 criteria = "safe-to-run"
-
-[[exemptions.toml]]
-version = "0.9.12+spec-1.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.toml_parser]]
-version = "1.1.3+spec-1.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.toml_writer]]
-version = "1.1.2+spec-1.1.0"
-criteria = "safe-to-deploy"
 
 [[exemptions.tonic]]
 version = "0.14.6"

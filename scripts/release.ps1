@@ -42,8 +42,8 @@ Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $smoke | Out-Null
 & (Join-Path $dist $asset) version
 if ($LASTEXITCODE -ne 0) { Write-Error "smoke: version failed"; exit 1 }
-& (Join-Path $dist $asset) init --config (Join-Path $smoke "vaultline.toml") --name smoke-app | Out-Null
+& (Join-Path $dist $asset) init --config (Join-Path $smoke "vaultline.yml") --name smoke-app --template local | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "smoke: init failed"; exit 1 }
-& (Join-Path $dist $asset) validate --config (Join-Path $smoke "vaultline.toml")
+& (Join-Path $dist $asset) validate --config (Join-Path $smoke "vaultline.yml")
 if ($LASTEXITCODE -ne 0) { Write-Error "smoke: validate failed"; exit 1 }
 Write-Host "release bundle assembled and smoke-tested (dist/ is gitignored)"

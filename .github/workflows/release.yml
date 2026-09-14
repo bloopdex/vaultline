@@ -59,8 +59,8 @@ jobs:
           bin="target/${{ matrix.target }}/release/vaultline"
           if [ "${{ runner.os }}" = "Windows" ]; then bin="$bin.exe"; fi
           "$bin" version
-          "$bin" init --config smoke.toml --name smoke-app
-          "$bin" validate --config smoke.toml
+          "$bin" init --config smoke.yml --name smoke-app --template local
+          "$bin" validate --config smoke.yml
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}

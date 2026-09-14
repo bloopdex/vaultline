@@ -1,5 +1,53 @@
 # Changelog
 
+## 2.0.0 — 2026-09-14
+
+The configuration format becomes **YAML** and `vaultline init` becomes a
+template-driven, backend-aware first-run experience (ADR-010 — the
+post-1.0 evolution round; after this release Vaultline returns to
+MAINTENANCE).
+
+- **YAML configuration, exclusively** — `vaultline.yml` is the format
+  since 2.0.0. The parser is `noyalib` 0.0.43 (pure Rust, zero unsafe,
+  the actively-maintained serde_yaml successor), pinned; the `toml`
+  crate dependency is dropped. Strictness is preserved and extended:
+  unknown fields rejected, **duplicate keys rejected** (YAML's silent
+  last-wins default disabled — `duplicate_key_policy: Error`), and the
+  parser's budgets (alias-expansion caps with the 10:1 ratio heuristic,
+  depth 128, scalar/event/node caps) bound hostile input within the
+  existing 10 MiB file cap. Every behavior was probed empirically and is
+  pinned by tests (YAML 1.2 core schema — `yes/no/on/off` are strings;
+  line/column spans in every error; multi-document and tab-indentation
+  inputs rejected; the quoting pitfalls documented in docs/config.md).
+- **Breaking by decision, not by accident**: the v1 TOML format is
+  removed with **no migration command** (v1.0.0 shipped days ago with no
+  users; ADR-010 records the decision). A `.toml` configuration path is
+  refused with a named error directing to docs/config.md. The state
+  file (JSON) and the canonical model are untouched.
+- **Template-driven `vaultline init`** — `--template <local|s3|sftp>`
+  generates a minimal working definition for the chosen storage backend:
+  sensible defaults, commented advanced options, `# CHANGE` markers on
+  must-change values, credentials only as environment-variable names.
+  On a terminal, a missing flag prompts (numbered list on stderr);
+  without a terminal the flag is required (exit 2 naming the kinds).
+  Only the backends the implementation actually carries are selectable —
+  **FTP stays excluded** (ADR-004; the security story is documented in
+  docs/vps.md), GCS/Azure remain unimplemented (ADR-009 triggers
+  unchanged). Every template is proven to parse+validate warning-free.
+- **Hardening closure**: `vaultline validate` now enforces the same
+  pre-parse gate as every other command (removed-format refusal,
+  existence, the 10 MiB size cap — previously it read the file without
+  the cap).
+- **The first-run docs** — the README leads with the Getting Started
+  flow (install → init → choose template → edit → validate → backup →
+  verify → restore); docs/config.md is the YAML reference; the new
+  docs/vps.md is the VPS walkthrough (SFTP storage, systemd scheduling
+  via `vaultline timer install --now`, journalctl logs, recovery) with
+  the explicit FTP-plaintext warning.
+- The 2000-round mutation harness, the nightly fuzz job, and the
+  `config_load_validate` benchmark now exercise the YAML parser (the
+  benchmark is re-baselined — the measured unit changed).
+
 ## 1.0.0 — 2026-09-08
 
 The final completion: every remaining recorded item classified and
