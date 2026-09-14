@@ -4,14 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "The canonical, engine-agnostic application-recovery model (ADR-V0-3) and its typed TOML configuration layer"
+description = "The canonical, engine-agnostic application-recovery model (ADR-V0-3) and its typed YAML configuration layer"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 cron = "0.17.0"
+noyalib = "=0.0.43"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
 tracing = "0.1.44"
 
 [dev-dependencies]

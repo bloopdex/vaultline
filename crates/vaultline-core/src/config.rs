@@ -1,11 +1,13 @@
-//! Strongly typed TOML configuration (ADR-V0-4: the recovery definition is
-//! WHAT; the file it lives in is a presentation detail).
+//! Strongly typed YAML configuration (ADR-V0-4: the recovery definition is
+//! WHAT; the file it lives in is a presentation detail; ADR-010: that file
+//! is YAML since v2.0.0).
 //!
 //! Strict by construction: `deny_unknown_fields` rejects misspelled keys at
-//! parse time, and validation aggregates **all** failures into one report
+//! parse time, duplicate keys are rejected (YAML's default silently keeps
+//! the last), and validation aggregates **all** failures into one report
 //! (SOT Section 10.8 — diagnostics explain, never first-error-only).
 //!
-//! The wire types below mirror the TOML shape; [`validate`] converts a parsed
+//! The wire types below mirror the YAML shape; [`validate`] converts a parsed
 //! file into the canonical [`crate::model::Application`] after checking every
 //! cross-reference and constraint the model assumes.
 
@@ -22,7 +24,7 @@ use crate::model::{
 };
 
 // ---------------------------------------------------------------------------
-// Wire types (the TOML shape)
+// Wire types (the YAML shape)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -297,11 +299,15 @@ pub enum WireRestoreStep {
 // ---------------------------------------------------------------------------
 
 /// Parse a configuration string into wire form. Unknown fields, type
-/// mismatches, and TOML syntax errors all surface here with the parser's
-/// line/column span.
+/// mismatches, and YAML syntax errors all surface here with the parser's
+/// line/column span. Duplicate keys are rejected with `duplicate_key_policy
+/// = Error` (YAML's default silently keeps the last; the TOML format this
+/// replaced rejected them, and the strictness is kept — ADR-010).
 pub fn parse_str(contents: &str) -> Result<ConfigFile> {
-    toml::from_str(contents).map_err(|e| {
-        VaultlineError::with_source(ErrorKind::Config, "invalid TOML configuration", e)
+    let config =
+        noyalib::ParserConfig::new().duplicate_key_policy(noyalib::DuplicateKeyPolicy::Error);
+    noyalib::from_str_with_config(contents, &config).map_err(|e| {
+        VaultlineError::with_source(ErrorKind::Config, "invalid YAML configuration", e)
     })
 }
 
@@ -829,9 +835,33 @@ pub fn validate_application_name(name: &str) -> std::result::Result<(), Validati
 /// than any real one and bounds the parser's worst case.
 pub const CONFIG_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
 
-/// Load a configuration file end to end: read, parse, validate, convert.
-/// Validation failures are aggregated into one [`VaultlineError`].
-pub fn load(path: &Path) -> Result<Application> {
+/// Refuse the removed v1 TOML configuration format with a named error
+/// (ADR-010: v2 is YAML-only; no migration command — v1.0.0 shipped with
+/// no users). The extension check is deterministic; the content is never
+/// inspected.
+pub fn refuse_v1_toml(path: &Path) -> Result<()> {
+    let is_toml = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+    if is_toml {
+        return Err(VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "{} is the removed v1 TOML format — v2 configurations are YAML; \
+                 rewrite it as a .yml file (see docs/config.md)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Read a configuration file with the shared pre-checks: the removed-format
+/// refusal, existence, and the size cap. [`load`] and `vaultline validate`
+/// both use this so the hardening applies everywhere a file is parsed.
+pub fn read_config_file(path: &Path) -> Result<String> {
+    refuse_v1_toml(path)?;
     let metadata = std::fs::metadata(path).map_err(|e| {
         VaultlineError::with_source(
             ErrorKind::Io,
@@ -850,13 +880,19 @@ pub fn load(path: &Path) -> Result<Application> {
             ),
         ));
     }
-    let contents = std::fs::read_to_string(path).map_err(|e| {
+    std::fs::read_to_string(path).map_err(|e| {
         VaultlineError::with_source(
             ErrorKind::Io,
             format!("cannot read configuration file {}", path.display()),
             e,
         )
-    })?;
+    })
+}
+
+/// Load a configuration file end to end: read, parse, validate, convert.
+/// Validation failures are aggregated into one [`VaultlineError`].
+pub fn load(path: &Path) -> Result<Application> {
+    let contents = read_config_file(path)?;
     let parsed = parse_str(&contents)?;
     let outcome = validate(parsed);
     if outcome.is_valid() {
@@ -1063,70 +1099,60 @@ mod tests {
     /// shape `vaultline init` writes (the CLI template is a comment-poorer
     /// variant of this).
     const VALID: &str = r#"
-[application]
-name = "thornwa"
-description = "ThornWA compose stack"
-schedule = "30 2 * * *"
-
-[[application.sources.files]]
-name = "uploads"
-paths = ["/srv/thornwa/uploads"]
-excludes = ["**/*.tmp"]
-
-[[application.sources.git]]
-name = "code"
-remote = "https://example.com/thornwa.git"
-reference = "main"
-capture = "mirror"
-
-[[application.sources.config_refs]]
-name = "env"
-path = "/srv/thornwa/.env"
-note = "secrets — reference only"
-
-[[application.databases]]
-name = "main"
-kind = "postgresql"
-url_env = "THORNWA_DATABASE_URL"
-consistency = { logical = { format = "custom" } }
-
-[[application.volumes]]
-name = "thornwa_pgdata"
-capture = "direct"
-
-[application.storage]
-kind = "local"
-path = "/var/backups/thornwa"
-password_env = "RESTIC_PASSWORD_THORNWA"
-
-[application.retention]
-keep_last = 14
-keep_daily = 7
-keep_weekly = 4
-keep_monthly = 6
-keep_yearly = 1
-
-[application.verification]
-level = 3
-schedule = "0 3 * * 7"
-
-[[application.verification.app_checks]]
-name = "pg-integrity"
-command = "psql"
-args = ["-c", "SELECT 1"]
-
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/thornwa/uploads" }
-[[application.restore.steps]]
-restore_database = { database = "main", target_database = "thornwa" }
-[[application.restore.steps]]
-restore_volume = { volume = "thornwa_pgdata" }
-[[application.restore.steps]]
-wait_healthy = { url = "http://localhost:3000/health" }
-
-[[application.restore.path_map]]
-from = "/srv"
-to = "C:/srv"
+application:
+  name: "thornwa"
+  description: "ThornWA compose stack"
+  schedule: "30 2 * * *"
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/thornwa/uploads"]
+        excludes: ["**/*.tmp"]
+    git:
+      - name: code
+        remote: "https://example.com/thornwa.git"
+        reference: main
+        capture: mirror
+    config_refs:
+      - name: env
+        path: /srv/thornwa/.env
+        note: "secrets — reference only"
+  databases:
+    - name: main
+      kind: postgresql
+      url_env: THORNWA_DATABASE_URL
+      consistency:
+        logical:
+          format: custom
+  volumes:
+    - name: thornwa_pgdata
+      capture: direct
+  storage:
+    kind: local
+    path: /var/backups/thornwa
+    password_env: RESTIC_PASSWORD_THORNWA
+  retention:
+    keep_last: 14
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
+  verification:
+    level: 3
+    schedule: "0 3 * * 7"
+    app_checks:
+      - name: pg-integrity
+        command: psql
+        args: ["-c", "SELECT 1"]
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: "/srv/thornwa/uploads" }
+      - restore_database: { database: main, target_database: thornwa }
+      - restore_volume: { volume: thornwa_pgdata }
+      - wait_healthy: { url: "http://localhost:3000/health" }
+    path_map:
+      - from: /srv
+        to: C:/srv
 "#;
 
     #[test]
@@ -1168,15 +1194,16 @@ to = "C:/srv"
     }
 
     #[test]
-    fn invalid_toml_syntax_reports_span() {
-        let err = parse_str("[application\nname =").expect_err("syntax error");
+    fn invalid_yaml_syntax_reports_span() {
+        let err = parse_str("application: [unclosed").expect_err("syntax error");
         assert!(err.to_string().contains("line 1"), "{err}");
+        assert!(err.to_string().contains("column"), "{err}");
     }
 
     #[test]
     fn bad_name_is_rejected() {
         let mut contents = VALID.to_string();
-        contents = contents.replace("name = \"thornwa\"", "name = \"ThornWA!\"");
+        contents = contents.replace("name: \"thornwa\"", "name: \"ThornWA!\"");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert_eq!(outcome.errors.len(), 1);
@@ -1186,16 +1213,16 @@ to = "C:/srv"
     #[test]
     fn empty_targets_are_rejected() {
         let contents = r#"
-[application]
-name = "empty"
-[application.storage]
-kind = "local"
-path = "/var/backups/empty"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: "empty"
+  storage:
+    kind: local
+    path: /var/backups/empty
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#;
         let outcome = validate(parse_str(contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1209,22 +1236,23 @@ level = 1
     #[test]
     fn duplicate_names_are_rejected() {
         let contents = r#"
-[application]
-name = "dup"
-[[application.sources.files]]
-name = "same"
-paths = ["/a"]
-[[application.sources.config_refs]]
-name = "same"
-path = "/b"
-[application.storage]
-kind = "local"
-path = "/var/backups/dup"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: "dup"
+  sources:
+    files:
+      - name: same
+        paths: ["/a"]
+    config_refs:
+      - name: same
+        path: /b
+  storage:
+    kind: local
+    path: /var/backups/dup
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#;
         let outcome = validate(parse_str(contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1241,11 +1269,11 @@ level = 1
     #[test]
     fn all_zero_retention_is_rejected() {
         let contents = VALID
-            .replace("keep_last = 14", "keep_last = 0")
-            .replace("keep_daily = 7", "keep_daily = 0")
-            .replace("keep_weekly = 4", "keep_weekly = 0")
-            .replace("keep_monthly = 6", "keep_monthly = 0")
-            .replace("keep_yearly = 1", "keep_yearly = 0");
+            .replace("keep_last: 14", "keep_last: 0")
+            .replace("keep_daily: 7", "keep_daily: 0")
+            .replace("keep_weekly: 4", "keep_weekly: 0")
+            .replace("keep_monthly: 6", "keep_monthly: 0")
+            .replace("keep_yearly: 1", "keep_yearly: 0");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1258,7 +1286,7 @@ level = 1
 
     #[test]
     fn level_out_of_range_is_rejected() {
-        let contents = VALID.replace("level = 3", "level = 9");
+        let contents = VALID.replace("level: 3", "level: 9");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1271,7 +1299,7 @@ level = 1
 
     #[test]
     fn dangling_restore_reference_is_rejected() {
-        let contents = VALID.replace("source = \"uploads\"", "source = \"nope\"");
+        let contents = VALID.replace("source: uploads", "source: nope");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1284,7 +1312,7 @@ level = 1
 
     #[test]
     fn pause_first_requires_its_writer_container() {
-        let contents = VALID.replace("capture = \"direct\"", "capture = \"pause-first\"");
+        let contents = VALID.replace("capture: direct", "capture: pause-first");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1299,8 +1327,8 @@ level = 1
     #[test]
     fn pause_first_with_container_converts() {
         let contents = VALID.replace(
-            "capture = \"direct\"",
-            "capture = \"pause-first\"\ncontainer = \"app\"",
+            "capture: direct",
+            "capture: pause-first\n      container: app",
         );
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
@@ -1314,10 +1342,7 @@ level = 1
 
     #[test]
     fn container_is_rejected_on_non_pause_first_capture() {
-        let contents = VALID.replace(
-            "capture = \"direct\"",
-            "capture = \"direct\"\ncontainer = \"app\"",
-        );
+        let contents = VALID.replace("capture: direct", "capture: direct\n      container: app");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1332,8 +1357,8 @@ level = 1
     #[test]
     fn sidecar_image_is_only_meaningful_on_sidecar_capture() {
         let valid = VALID.replace(
-            "capture = \"direct\"",
-            "capture = \"sidecar\"\nimage = \"alpine:3.20\"",
+            "capture: direct",
+            "capture: sidecar\n      image: alpine:3.20",
         );
         let outcome = validate(parse_str(&valid).expect("parse"));
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
@@ -1346,8 +1371,8 @@ level = 1
         );
 
         let wrong_capture = VALID.replace(
-            "capture = \"direct\"",
-            "capture = \"direct\"\nimage = \"alpine:3.20\"",
+            "capture: direct",
+            "capture: direct\n      image: alpine:3.20",
         );
         let outcome = validate(parse_str(&wrong_capture).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1359,10 +1384,7 @@ level = 1
             outcome.errors
         );
 
-        let empty = VALID.replace(
-            "capture = \"direct\"",
-            "capture = \"sidecar\"\nimage = \"\"",
-        );
+        let empty = VALID.replace("capture: direct", "capture: sidecar\n      image: \"\"");
         let outcome = validate(parse_str(&empty).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1377,19 +1399,19 @@ level = 1
 
     #[test]
     fn sftp_key_paths_reject_quote_characters() {
-        const SFTP: &str = "[application.storage]\n\
-            kind = \"sftp\"\n\
-            host = \"backup.example.com\"\n\
-            port = 2222\n\
-            user = \"backup\"\n\
-            path = \"/srv/backups\"\n\
-            password_env = \"RESTIC_PASSWORD_THORNWA\"";
-        const LOCAL: &str = "[application.storage]\n\
-            kind = \"local\"\n\
-            path = \"/var/backups/thornwa\"\n\
-            password_env = \"RESTIC_PASSWORD_THORNWA\"";
+        const SFTP: &str = "  storage:
+    kind: sftp
+    host: backup.example.com
+    port: 2222
+    user: backup
+    path: /srv/backups
+    password_env: RESTIC_PASSWORD_THORNWA";
+        const LOCAL: &str = "  storage:
+    kind: local
+    path: /var/backups/thornwa
+    password_env: RESTIC_PASSWORD_THORNWA";
 
-        let quoted = VALID.replace(LOCAL, &format!("{SFTP}\nkey_file = \"/keys/o'reilly\""));
+        let quoted = VALID.replace(LOCAL, &format!("{SFTP}\n    key_file: \"/keys/o'reilly\""));
         let outcome = validate(parse_str(&quoted).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1402,9 +1424,7 @@ level = 1
 
         let clean = VALID.replace(
             LOCAL,
-            &format!(
-                "{SFTP}\nkey_file = \"/keys/id_ed25519\"\nknown_hosts = \"/keys/known_hosts\""
-            ),
+            &format!("{SFTP}\n    key_file: /keys/id_ed25519\n    known_hosts: /keys/known_hosts"),
         );
         let outcome = validate(parse_str(&clean).expect("parse"));
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
@@ -1412,7 +1432,7 @@ level = 1
 
     #[test]
     fn path_map_entries_are_validated() {
-        let empty_from = VALID.replace("from = \"/srv\"", "from = \"\"");
+        let empty_from = VALID.replace("from: /srv", "from: \"\"");
         let outcome = validate(parse_str(&empty_from).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1424,7 +1444,7 @@ level = 1
             outcome.errors
         );
 
-        let empty_to = VALID.replace("to = \"C:/srv\"", "to = \"\"");
+        let empty_to = VALID.replace("to: C:/srv", "to: \"\"");
         let outcome = validate(parse_str(&empty_to).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1436,10 +1456,7 @@ level = 1
             outcome.errors
         );
 
-        let duplicate = format!(
-            "{}\n[[application.restore.path_map]]\nfrom = \"/srv\"\nto = \"D:/srv\"\n",
-            VALID
-        );
+        let duplicate = format!("{}\n      - from: /srv\n        to: D:/srv\n", VALID);
         let outcome = validate(parse_str(&duplicate).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1456,8 +1473,8 @@ level = 1
         // The dogfooding finding (2026-09-08): a Windows drive path is
         // absolute on its host; only genuinely relative paths warn.
         let win = VALID.replace(
-            r#"paths = ["/srv/thornwa/uploads"]"#,
-            r#"paths = ["C:/ThornWA/uploads"]"#,
+            r#"paths: ["/srv/thornwa/uploads"]"#,
+            r#"paths: ["C:/ThornWA/uploads"]"#,
         );
         let outcome = validate(parse_str(&win).expect("parse"));
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
@@ -1471,8 +1488,8 @@ level = 1
         );
 
         let relative = VALID.replace(
-            r#"paths = ["/srv/thornwa/uploads"]"#,
-            r#"paths = ["uploads"]"#,
+            r#"paths: ["/srv/thornwa/uploads"]"#,
+            r#"paths: ["uploads"]"#,
         );
         let outcome = validate(parse_str(&relative).expect("parse"));
         assert!(
@@ -1487,7 +1504,7 @@ level = 1
 
     #[test]
     fn server_database_requires_url_env() {
-        let contents = VALID.replace("url_env = \"THORNWA_DATABASE_URL\"\n", "");
+        let contents = VALID.replace("      url_env: THORNWA_DATABASE_URL\n", "");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(outcome.errors.iter().any(|e| e.path.contains("url_env")));
@@ -1496,21 +1513,23 @@ level = 1
     #[test]
     fn sqlite_forbids_custom_format() {
         let contents = r#"
-[application]
-name = "sqlite-app"
-[[application.databases]]
-name = "db"
-kind = "sqlite"
-path = "/srv/app/app.db"
-consistency = { logical = { format = "custom" } }
-[application.storage]
-kind = "local"
-path = "/var/backups/sqlite-app"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: "sqlite-app"
+  databases:
+    - name: db
+      kind: sqlite
+      path: /srv/app/app.db
+      consistency:
+        logical:
+          format: custom
+  storage:
+    kind: local
+    path: /var/backups/sqlite-app
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#;
         let outcome = validate(parse_str(contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1525,21 +1544,23 @@ level = 1
     #[test]
     fn sqlite_requires_path_not_url() {
         let contents = r#"
-[application]
-name = "sqlite-app"
-[[application.databases]]
-name = "db"
-kind = "sqlite"
-url_env = "SQLITE_URL"
-consistency = { logical = { format = "sql" } }
-[application.storage]
-kind = "local"
-path = "/var/backups/sqlite-app"
-password_env = "RESTIC_PASSWORD"
-[application.retention]
-keep_last = 7
-[application.verification]
-level = 1
+application:
+  name: "sqlite-app"
+  databases:
+    - name: db
+      kind: sqlite
+      url_env: SQLITE_URL
+      consistency:
+        logical:
+          format: sql
+  storage:
+    kind: local
+    path: /var/backups/sqlite-app
+    password_env: RESTIC_PASSWORD
+  retention:
+    keep_last: 7
+  verification:
+    level: 1
 "#;
         let outcome = validate(parse_str(contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1554,8 +1575,8 @@ level = 1
     #[test]
     fn s3_requires_credentials() {
         let contents = VALID.replace(
-            "[application.storage]\nkind = \"local\"\npath = \"/var/backups/thornwa\"\n",
-            "[application.storage]\nkind = \"s3\"\nendpoint = \"https://s3.example.com\"\nbucket = \"backups\"\n",
+            "  storage:\n    kind: local\n    path: /var/backups/thornwa\n",
+            "  storage:\n    kind: s3\n    endpoint: https://s3.example.com\n    bucket: backups\n",
         );
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1570,8 +1591,8 @@ level = 1
     #[test]
     fn sftp_requires_host_user_and_path() {
         let contents = VALID.replace(
-            "[application.storage]\nkind = \"local\"\npath = \"/var/backups/thornwa\"\n",
-            "[application.storage]\nkind = \"sftp\"\nhost = \"backup.example.com\"\nuser = \"backup\"\n",
+            "  storage:\n    kind: local\n    path: /var/backups/thornwa\n",
+            "  storage:\n    kind: sftp\n    host: backup.example.com\n    user: backup\n",
         );
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1600,10 +1621,7 @@ level = 1
     #[test]
     fn invalid_schedules_are_rejected_at_validation() {
         let mut contents = VALID.to_string();
-        contents = contents.replace(
-            "schedule = \"30 2 * * *\"",
-            "schedule = \"2 30 * * * 2026\"",
-        );
+        contents = contents.replace("schedule: \"30 2 * * *\"", "schedule: \"2 30 * * * 2026\"");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1616,7 +1634,7 @@ level = 1
         );
 
         let mut contents = VALID.to_string();
-        contents = contents.replace("schedule = \"0 3 * * 7\"", "schedule = \"at three\"");
+        contents = contents.replace("schedule: \"0 3 * * 7\"", "schedule: \"at three\"");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1632,7 +1650,7 @@ level = 1
     #[test]
     fn l6_requires_a_rehearsal_target() {
         let mut contents = VALID.to_string();
-        contents = contents.replace("level = 3", "level = 6");
+        contents = contents.replace("level: 3", "level: 6");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1645,7 +1663,7 @@ level = 1
         );
 
         // With a rehearsal target the L6 definition validates.
-        contents.push_str("[application.rehearsal]\ntarget = \"/srv/rehearsal\"\n");
+        contents.push_str("\n  rehearsal:\n    target: /srv/rehearsal\n");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
         let app = outcome.application.expect("application");
@@ -1656,8 +1674,8 @@ level = 1
     fn duplicate_app_check_names_are_rejected() {
         let mut contents = VALID.to_string();
         contents = contents.replace(
-            "name = \"pg-integrity\"",
-            "name = \"pg-integrity\"\ncommand = \"psql\"\nargs = [\"-c\", \"SELECT 1\"]\n\n[[application.verification.app_checks]]\nname = \"pg-integrity\"",
+            "name: pg-integrity",
+            "name: pg-integrity\n        command: psql\n        args: [\"-c\", \"SELECT 1\"]\n      - name: pg-integrity",
         );
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
@@ -1674,7 +1692,7 @@ level = 1
     #[test]
     fn app_checks_require_name_and_command() {
         let mut contents = VALID.to_string();
-        contents = contents.replace("command = \"psql\"", "command = \"\"");
+        contents = contents.replace("command: psql", "command: \"\"");
         let outcome = validate(parse_str(&contents).expect("parse"));
         assert!(!outcome.is_valid());
         assert!(
@@ -1687,7 +1705,7 @@ level = 1
     #[test]
     fn oversized_configuration_is_refused() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("huge.toml");
+        let path = dir.path().join("huge.yml");
         // 10 MiB + 1 byte of comments — over the limit.
         let mut contents = String::with_capacity((CONFIG_SIZE_LIMIT + 1) as usize);
         contents.push_str("# ");
@@ -1762,5 +1780,156 @@ level = 1
                 .iter()
                 .any(|w| w.message.contains("relative"))
         );
+    }
+
+    // -- The YAML-specific suite (ADR-010: the behaviors noyalib was
+    // probed for are pinned here so a dependency bump cannot silently
+    // change them). ----------------------------------------------------
+
+    /// The parser rejects multi-document input outright — a config must be
+    /// exactly one document (probe (c)).
+    #[test]
+    fn yaml_multi_document_is_rejected() {
+        let contents = format!("{VALID}\n---\napplication:\n  name: other\n");
+        let err = parse_str(&contents).expect_err("multi-document input");
+        assert!(err.to_string().contains("more than one document"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// Tabs are never indentation (probe (d)).
+    #[test]
+    fn tab_indentation_is_rejected() {
+        let err = parse_str("application:\n\tname: x").expect_err("tab indentation");
+        assert!(err.to_string().contains("tab"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// An empty document is a parse failure, not a silent empty config.
+    #[test]
+    fn empty_document_is_rejected() {
+        for contents in ["", "   ", "\n\n", "# just a comment\n"] {
+            let err = parse_str(contents).expect_err("empty document");
+            assert_eq!(err.exit_code(), 2, "{err}");
+        }
+    }
+
+    /// Alias expansion is budgeted — a billion-laughs pattern errors
+    /// cleanly instead of materializing (probe (l)).
+    #[test]
+    fn alias_bomb_fails_cleanly() {
+        let mut bomb = String::from("a: &a [x, y, z]\n");
+        for i in 0..2000 {
+            bomb.push_str(&format!("b{i}: *a\n"));
+        }
+        let err = parse_str(&bomb).expect_err("alias bomb must trip a budget");
+        assert!(err.to_string().contains("alias"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// The YAML 1.2 core schema resolution is pinned (probe (a)): the
+    /// legacy 1.1 bool words stay strings, so `name: no` is a valid
+    /// application name — but an unquoted `true`/`false` is a boolean and
+    /// fails the string field cleanly (probe (n)).
+    #[test]
+    fn yaml_bool_words_resolution_is_pinned() {
+        let contents = VALID.replace("name: \"thornwa\"", "name: no");
+        let outcome = validate(parse_str(&contents).expect("parse"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        assert_eq!(outcome.application.expect("application").name, "no");
+
+        let err = parse_str("application:\n  name: true").expect_err("bool into a string");
+        assert!(err.to_string().contains("type mismatch"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// Non-ASCII text parses and validates; a non-ASCII name still fails
+    /// the name rule — with a diagnostic, never a crash.
+    #[test]
+    fn unicode_strings_parse_and_validate() {
+        let contents = VALID.replace(
+            "description: \"ThornWA compose stack\"",
+            "description: \"Привет 世界 🚀\"",
+        );
+        let outcome = validate(parse_str(&contents).expect("parse"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+
+        let bad = VALID.replace("name: \"thornwa\"", "name: \"日本\"");
+        let outcome = validate(parse_str(&bad).expect("parse"));
+        assert!(!outcome.is_valid());
+        assert!(outcome.errors.iter().any(|e| e.path == "application.name"));
+    }
+
+    /// Windows backslash paths are pinned (probe (h)): double-quoted
+    /// strings reject unknown escapes, single-quoted strings keep the
+    /// backslashes literally.
+    #[test]
+    fn windows_path_quoting_behavior_is_pinned() {
+        let err = parse_str("application:\n  name: x\n  storage:\n    kind: local\n    path: \"C:\\srv\"\n    password_env: P\n  retention:\n    keep_last: 1\n  verification:\n    level: 1\n  sources:\n    files:\n      - name: f\n        paths: [\"/srv\"]\n  restore:\n    steps:\n      - restore_files: { source: f, target: \"/srv\" }\n")
+            .expect_err("unknown escape");
+        assert!(err.to_string().contains("escape"), "{err}");
+
+        let quoted = VALID.replace("path: /var/backups/thornwa", "path: 'C:\\srv'");
+        let outcome = validate(parse_str(&quoted).expect("parse"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        let storage = &outcome.application.expect("application").storage.kind;
+        let StorageKind::Local { path } = storage else {
+            panic!("expected local storage");
+        };
+        assert_eq!(path, r"C:\srv");
+    }
+
+    /// Type errors carry the line/column span and the field context
+    /// (probe (b)).
+    #[test]
+    fn wrong_types_report_errors() {
+        let err = parse_str("application:\n  name: x\n  verification:\n    level: high\n")
+            .expect_err("wrong type");
+        assert!(err.to_string().contains("line 4"), "{err}");
+        assert!(err.to_string().contains("column"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// Missing required fields are parse errors naming the field.
+    #[test]
+    fn missing_required_fields_report_errors() {
+        let err = parse_str("application:\n  name: x\n").expect_err("missing storage");
+        assert!(err.to_string().contains("storage"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+
+        let err = parse_str(
+            "application:\n  storage:\n    kind: local\n    path: /x\n    password_env: P\n",
+        )
+        .expect_err("missing name");
+        assert!(err.to_string().contains("name"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// Duplicate keys are rejected (pinned: `duplicate_key_policy = Error`),
+    /// keeping the strictness the TOML format had — YAML's default would
+    /// silently keep the last (probe (k)).
+    #[test]
+    fn duplicate_yaml_keys_are_rejected() {
+        let contents = VALID.replace("    kind: local\n", "    kind: local\n    kind: s3\n");
+        let err = parse_str(&contents).expect_err("duplicate key");
+        assert!(err.to_string().contains("duplicate key"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// The removed v1 TOML format is refused by name — including
+    /// case-insensitive extensions (ADR-010: YAML-only, no migration).
+    #[test]
+    fn v1_toml_paths_are_refused_by_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["vaultline.toml", "vaultline.TOML"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "anything").expect("write");
+            let err = load(&path).expect_err("v1 toml refused");
+            assert!(err.to_string().contains("removed v1 TOML"), "{err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+        let yml = dir.path().join("vaultline.yml");
+        std::fs::write(&yml, "not yaml").expect("write");
+        let err = load(&yml).expect_err("yml is parsed, not refused");
+        assert!(!err.to_string().contains("removed v1 TOML"), "{err}");
     }
 }
