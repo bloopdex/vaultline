@@ -43,7 +43,7 @@ pub enum ScheduleCommand {
 
 #[derive(clap::Args)]
 pub struct ScheduleRunArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout (exit code unchanged).

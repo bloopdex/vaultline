@@ -28,7 +28,7 @@ use crate::engine::Restic;
 
 #[derive(clap::Args)]
 pub struct DoctorArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout (exit code unchanged).
@@ -341,7 +341,7 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
 
 #[derive(clap::Args)]
 pub struct StatusArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout (exit code unchanged).

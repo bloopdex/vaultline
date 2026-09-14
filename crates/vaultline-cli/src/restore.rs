@@ -41,7 +41,7 @@ use crate::metrics;
 #[derive(clap::Args)]
 pub struct RestoreArgs {
     /// The configuration file (one application per file).
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// The snapshot: full id, unique prefix, or "latest".
@@ -118,7 +118,7 @@ pub fn apply_path_map(target: &str, map: &[(String, String)]) -> String {
 
 #[derive(clap::Args)]
 pub struct BackupVerifyArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// The snapshot: full id, unique prefix, or "latest".
@@ -131,7 +131,7 @@ pub struct BackupVerifyArgs {
 
 #[derive(clap::Args)]
 pub struct BackupInspectArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// The snapshot: full id, unique prefix, or "latest".

@@ -6,17 +6,20 @@
 //! Exit codes (the documented contract): 0 success · 1 operational · 2
 //! usage/config. Logs go to stderr; stdout carries command output only.
 
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use tracing::info;
-use vaultline_core::config::{parse_str, validate, validate_application_name};
+use vaultline_core::config::{
+    parse_str, read_config_file, refuse_v1_toml, validate, validate_application_name,
+};
 use vaultline_core::error::{ErrorKind, VaultlineError};
 use vaultline_core::model::VerificationLevel;
 
 use crate::logging::LogFormat;
-use crate::template;
+use crate::template::{self, TemplateKind};
 
 #[derive(Parser)]
 #[command(
@@ -44,9 +47,10 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Write a commented vaultline.toml template (never overwrites an existing file).
+    /// Write a commented YAML configuration template for a storage backend
+    /// (never overwrites an existing file).
     Init(InitArgs),
-    /// Validate a vaultline.toml and report every problem.
+    /// Validate a vaultline.yml and report every problem.
     Validate(ValidateArgs),
     /// Back up an application and inspect its recorded snapshots.
     Backup(BackupArgs),
@@ -98,19 +102,26 @@ pub enum BackupCommand {
 
 #[derive(clap::Args)]
 pub struct InitArgs {
-    /// Application name for the template (lowercase alphanumerics and dashes).
-    #[arg(long, default_value = "example-app")]
-    pub name: String,
+    /// Application name for the template (lowercase alphanumerics and
+    /// dashes). Prompted on a terminal when omitted; defaults to
+    /// "example-app" when stdin is not a terminal.
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// The storage backend template: local, s3, or sftp (the backends
+    /// Vaultline implements — prompted on a terminal when omitted).
+    #[arg(long, value_enum)]
+    pub template: Option<TemplateKind>,
 
     /// Where to write the template.
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 }
 
 #[derive(clap::Args)]
 pub struct ValidateArgs {
     /// The configuration file to validate.
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout (exit code unchanged).
@@ -142,8 +153,41 @@ pub fn run_version(args: VersionArgs) -> Result<(), VaultlineError> {
 }
 
 pub fn run_init(args: InitArgs) -> Result<(), VaultlineError> {
-    validate_application_name(&args.name)
+    refuse_v1_toml(&args.config)?;
+
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let mut stdin = std::io::stdin().lock();
+    let mut stderr = std::io::stderr().lock();
+
+    // The name: the flag wins; a terminal prompts (empty = example-app);
+    // otherwise the default applies.
+    let name = match args.name {
+        Some(name) => name,
+        None if interactive => prompt_name(&mut stdin, &mut stderr)?,
+        None => "example-app".to_string(),
+    };
+    validate_application_name(&name)
         .map_err(|e| VaultlineError::new(ErrorKind::Config, e.to_string()))?;
+
+    // The template: the flag wins; a terminal prompts (empty = local);
+    // a non-terminal without the flag fails safely rather than guessing.
+    let kind = match args.template {
+        Some(kind) => kind,
+        None if interactive => prompt_backend(&mut stdin, &mut stderr)?,
+        None => {
+            return Err(VaultlineError::new(
+                ErrorKind::Usage,
+                format!(
+                    "--template is required when stdin is not a terminal; choose one of: {}",
+                    TemplateKind::ALL
+                        .iter()
+                        .map(|k| k.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    };
 
     // Safe by default: `init` is generative, not destructive — it never
     // overwrites. Removing or moving an existing file is an explicit human act.
@@ -157,7 +201,7 @@ pub fn run_init(args: InitArgs) -> Result<(), VaultlineError> {
         ));
     }
 
-    let contents = template::render(&args.name);
+    let contents = template::render(kind, &name);
     std::fs::write(&args.config, &contents).map_err(|e| {
         VaultlineError::with_source(
             ErrorKind::Io,
@@ -190,18 +234,105 @@ pub fn run_init(args: InitArgs) -> Result<(), VaultlineError> {
         args.config.display(),
         contents.len()
     );
-    println!("next: fill in your application's real paths, then `vaultline validate`");
+    println!(
+        "next: set the values marked CHANGE and export the env vars the configuration names, \
+         then `vaultline validate` and `vaultline backup run`"
+    );
     Ok(())
 }
 
-pub fn run_validate(args: ValidateArgs) -> Result<(), VaultlineError> {
-    let contents = std::fs::read_to_string(&args.config).map_err(|e| {
-        VaultlineError::with_source(
-            ErrorKind::Io,
-            format!("cannot read configuration file {}", args.config.display()),
-            e,
+/// Ask for the application name on a terminal. Empty input selects the
+/// default; invalid input explains itself and re-prompts; EOF is a usage
+/// error (nothing was chosen).
+fn prompt_name(reader: &mut dyn BufRead, writer: &mut dyn Write) -> Result<String, VaultlineError> {
+    loop {
+        write!(writer, "application name [example-app]: ").ok();
+        writer.flush().ok();
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).map_err(|e| {
+            VaultlineError::with_source(ErrorKind::Io, "cannot read the prompt input", e)
+        })?;
+        if read == 0 {
+            return Err(no_choice_made());
+        }
+        let name = line.trim().to_string();
+        if name.is_empty() {
+            return Ok("example-app".to_string());
+        }
+        match validate_application_name(&name) {
+            Ok(()) => return Ok(name),
+            Err(e) => {
+                writeln!(writer, "{e}").ok();
+            }
+        }
+    }
+}
+
+/// Ask for the storage backend template on a terminal. Empty input selects
+/// local; unknown input re-prompts; EOF is a usage error.
+fn prompt_backend(
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<TemplateKind, VaultlineError> {
+    writeln!(writer, "storage backend templates:").ok();
+    for (i, kind) in TemplateKind::ALL.iter().enumerate() {
+        writeln!(writer, "  {}) {}", i + 1, kind.name()).ok();
+    }
+    loop {
+        write!(writer, "choose a backend [1]: ").ok();
+        writer.flush().ok();
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).map_err(|e| {
+            VaultlineError::with_source(ErrorKind::Io, "cannot read the prompt input", e)
+        })?;
+        if read == 0 {
+            return Err(no_choice_made());
+        }
+        let choice = line.trim();
+        if choice.is_empty() {
+            return Ok(TemplateKind::Local);
+        }
+        if let Ok(index) = choice.parse::<usize>()
+            && let Some(kind) = TemplateKind::ALL.get(index.wrapping_sub(1))
+        {
+            return Ok(*kind);
+        }
+        if let Some(kind) = TemplateKind::from_name(choice) {
+            return Ok(kind);
+        }
+        writeln!(
+            writer,
+            "not a supported backend — choose one of: {}",
+            TemplateKind::ALL
+                .iter()
+                .map(|k| k.name())
+                .collect::<Vec<_>>()
+                .join(", ")
         )
-    })?;
+        .ok();
+    }
+}
+
+/// The EOF case: nothing was chosen, so nothing gets generated.
+fn no_choice_made() -> VaultlineError {
+    VaultlineError::new(
+        ErrorKind::Usage,
+        format!(
+            "no choice read from the terminal — pass --template with one of: {}",
+            TemplateKind::ALL
+                .iter()
+                .map(|k| k.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+}
+
+pub fn run_validate(args: ValidateArgs) -> Result<(), VaultlineError> {
+    // The shared pre-checks (removed-format refusal, existence, the size
+    // cap) — `validate` must enforce the same hardening as every other
+    // command that parses a configuration.
+    let contents = read_config_file(&args.config)?;
 
     let parsed = parse_str(&contents)?;
     let outcome = validate(parsed);
@@ -327,5 +458,89 @@ fn emit_json(outcome: &vaultline_core::config::ValidationOutcome) {
     // reported as an operational failure.
     if let Err(e) = serde_json::to_writer(std::io::stdout(), &json) {
         eprintln!("error: cannot write JSON output: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_backend_accepts_a_number() {
+        let mut reader = "2\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(
+            prompt_backend(&mut reader, &mut writer).unwrap(),
+            TemplateKind::S3
+        );
+    }
+
+    #[test]
+    fn prompt_backend_accepts_a_name() {
+        let mut reader = "sftp\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(
+            prompt_backend(&mut reader, &mut writer).unwrap(),
+            TemplateKind::Sftp
+        );
+    }
+
+    #[test]
+    fn prompt_backend_defaults_to_local_on_empty() {
+        let mut reader = "\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(
+            prompt_backend(&mut reader, &mut writer).unwrap(),
+            TemplateKind::Local
+        );
+    }
+
+    #[test]
+    fn prompt_backend_retries_then_accepts() {
+        let mut reader = "bogus\n9\nftp\n1\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(
+            prompt_backend(&mut reader, &mut writer).unwrap(),
+            TemplateKind::Local
+        );
+        let printed = String::from_utf8(writer).unwrap();
+        assert!(printed.contains("not a supported backend"), "{printed}");
+    }
+
+    #[test]
+    fn prompt_backend_eof_is_a_usage_error() {
+        let mut reader = "".as_bytes();
+        let mut writer = Vec::new();
+        let err = prompt_backend(&mut reader, &mut writer).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Usage);
+        assert!(err.to_string().contains("--template"), "{}", err);
+    }
+
+    #[test]
+    fn prompt_name_defaults_to_example_app_on_empty() {
+        let mut reader = "\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(
+            prompt_name(&mut reader, &mut writer).unwrap(),
+            "example-app"
+        );
+    }
+
+    #[test]
+    fn prompt_name_retries_on_invalid_then_accepts() {
+        let mut reader = "BAD NAME!\nthornwa\n".as_bytes();
+        let mut writer = Vec::new();
+        assert_eq!(prompt_name(&mut reader, &mut writer).unwrap(), "thornwa");
+        let printed = String::from_utf8(writer).unwrap();
+        assert!(printed.contains("1-63"), "{printed}");
+    }
+
+    #[test]
+    fn prompt_name_eof_is_a_usage_error() {
+        let mut reader = "".as_bytes();
+        let mut writer = Vec::new();
+        let err = prompt_name(&mut reader, &mut writer).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Usage);
+        assert!(err.to_string().contains("--template"), "{}", err);
     }
 }

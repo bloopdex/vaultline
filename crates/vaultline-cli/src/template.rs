@@ -1,120 +1,219 @@
-//! The configuration template written by `vaultline init`. It must always be
-//! a VALID configuration for the declared name — there is a test enforcing
-//! that invariant, and `init` re-validates the file it writes.
+//! The configuration templates written by `vaultline init` — one per
+//! storage backend Vaultline actually implements (ADR-010: local, s3, sftp;
+//! FTP is excluded per ADR-004 and is NOT selectable). Every template must
+//! always be a VALID configuration for any legal name — tests enforce that
+//! invariant per backend, and `init` re-validates the file it writes.
 
-/// The template with `{name}` placeholders. Commented blocks (database,
-/// volumes, further restore steps) show shapes without taking effect.
-const TEMPLATE: &str = r#"# vaultline.toml — one Application Recovery Definition.
+/// The backend a template configures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum TemplateKind {
+    /// A plain directory on this host.
+    Local,
+    /// Any S3-compatible object storage.
+    S3,
+    /// SSH file transfer to a server holding the repositories.
+    Sftp,
+}
+
+impl TemplateKind {
+    /// Every selectable template, in prompt order.
+    pub const ALL: [TemplateKind; 3] = [TemplateKind::Local, TemplateKind::S3, TemplateKind::Sftp];
+
+    /// The stable kind name (the `kind = "..."` value and the prompt label).
+    pub fn name(self) -> &'static str {
+        match self {
+            TemplateKind::Local => "local",
+            TemplateKind::S3 => "s3",
+            TemplateKind::Sftp => "sftp",
+        }
+    }
+
+    /// Resolve a kind name typed at the prompt; `None` when unknown.
+    pub fn from_name(name: &str) -> Option<TemplateKind> {
+        match name {
+            "local" => Some(TemplateKind::Local),
+            "s3" => Some(TemplateKind::S3),
+            "sftp" => Some(TemplateKind::Sftp),
+            _ => None,
+        }
+    }
+}
+
+/// The shared header: what the file is, how to check it, and that
+/// credentials are environment-variable names, never literals.
+const HEADER: &str = r#"# vaultline.yml — one Application Recovery Definition.
 # What this file declares, engine-agnostically: everything the application
 # needs to be recreated (sources, databases, volumes, storage, retention,
 # verification, restore procedure). Vaultline orchestrates mature backup
 # engines (restic) to execute it — it never reimplements deduplication,
 # compression, or encryption.
 #
+# Credentials are NEVER literal values: every secret field names the
+# environment variable holding the value (export it before running
+# vaultline).
+#
 # Check it anytime with: vaultline validate
-# Regenerate with:       vaultline init --name <app>
-
-[application]
-name = "{name}"
-description = "What this application is"
-# schedule = "30 2 * * *"     # backup schedule: 5-field cron (minute hour
-#                               day-of-month month day-of-week)
-
-# Sources: files, git remotes, and config references.
-# A config reference is RECORDED but never copied — secrets stay where they
-# are; the restore procedure re-provisions them.
-[[application.sources.files]]
-name = "uploads"
-paths = ["/srv/{name}/uploads"]
-# excludes = ["**/*.tmp"]
-
-[[application.sources.config_refs]]
-name = "env"
-path = "/srv/{name}/.env"
-note = "secrets — reference only"
-
-# Databases are captured through their engine's consistency mechanism —
-# never by copying live database files. For a PostgreSQL database:
-# [[application.databases]]
-# name = "main"
-# kind = "postgresql"           # postgresql | mysql | mariadb | sqlite
-# url_env = "{NAME}_DATABASE_URL"   # the env var holding the connection string
-# consistency = {{ logical = {{ format = "custom" }} }}   # custom (-Fc) | sql
-# For a SQLite database use `path = "/srv/{name}/app.db"` instead of
-# `url_env`, and `format = "sql"` (the backup API only produces plain SQL).
-
-# Docker volumes:
-# [[application.volumes]]
-# name = "{name}_data"
-# capture = "direct"            # direct | sidecar | pause-first
-# container = "app"             # pause-first only: the writer container to pause
-# image = "alpine:3.20"         # sidecar only: the capture container image
-# sidecar captures through a read-only sidecar container (works where the
-# host cannot reach the volume's mountpoint — e.g. Docker Desktop); it
-# pulls the declared image (default "alpine") on first use.
-
-# WHERE the snapshot repository lives (ADR-V0-4). Credentials are env-var
-# names, never literals. Other backends: kind = "s3" (endpoint, bucket,
-# access_key_env, secret_key_env) or kind = "sftp" (host, port, user,
-# path — the remote repository directory; optional key_file/known_hosts
-# wire key authentication and server-key verification through restic's
-# own argv pipeline — see docs/config.md).
-[application.storage]
-kind = "local"
-path = "/var/backups/{name}"
-password_env = "RESTIC_PASSWORD_{NAME}"
-# repository = "{name}"          # repository name (default: the application name)
-
-# Retention is deterministic and explainable; at least one count must be
-# non-zero (all-zero would delete everything on the first prune).
-[application.retention]
-keep_last = 14
-keep_daily = 7
-keep_weekly = 4
-keep_monthly = 6
-keep_yearly = 1
-
-# Verification: the level a snapshot must reach before it counts as healthy
-# (L1 command succeeded … L6 full recovery rehearsal). The schedule runs
-# through `vaultline schedule run` or the generated systemd timer. App
-# checks are shell-free argv commands run against the rehearsal (CWD is the
-# rehearsal root, VAULTLINE_REHEARSAL_DIR names it):
-# [[application.verification.app_checks]]
-# name = "pg-integrity"
-# command = "psql"
-# args = ["-c", "SELECT 1"]
-# Level L6 requires the rehearsal root:
-# [application.rehearsal]
-# target = "/srv/rehearsal/thornwa"
-[application.verification]
-level = 3
-# schedule = "0 3 * * 7"
-
-# The ordered restore procedure — what a fresh host follows to reconstruct
-# this application after a disaster.
-[[application.restore.steps]]
-restore_files = { source = "uploads", target = "/srv/{name}/uploads" }
-
-# Cross-platform restore: declared production paths translated to this
-# host's layout (longest prefix wins; later entries break ties; also
-# `vaultline restore --path-map from=to`, which overrides on ties):
-# [[application.restore.path_map]]
-# from = "/srv"
-# to = "C:/srv"
-
-# [[application.restore.steps]]
-# restore_database = { database = "main", target_database = "{name}" }
-# [[application.restore.steps]]
-# restore_volume = { volume = "{name}_data" }
-# [[application.restore.steps]]
-# wait_healthy = { url = "http://localhost:3000/health" }
+# Regenerate with:       vaultline init --template <local|s3|sftp>
 "#;
 
-/// Render the template for an application name. The name must already have
-/// passed [`vaultline_core::config::validate_application_name`].
-pub fn render(name: &str) -> String {
-    TEMPLATE
-        .replace("{name}", name)
+/// The shared body up to the storage block: the application identity, one
+/// files source, and commented examples for databases and volumes.
+const BODY: &str = r#"
+application:
+  name: "{name}"
+  description: "What this application is"
+  # schedule: "30 2 * * *"     # backup schedule: 5-field cron (minute hour
+  #                               day-of-month month day-of-week)
+
+  # Sources: files, git remotes, and config references.
+  # A config reference is RECORDED but never copied — secrets stay where
+  # they are; the restore procedure re-provisions them.
+  sources:
+    files:
+      - name: uploads
+        paths:
+          - /srv/{name}/uploads
+    # config_refs:
+    #   - name: env
+    #     path: /srv/{name}/.env
+    #     note: "secrets — reference only"
+    # git:
+    #   - name: repo
+    #     remote: https://github.com/you/{name}.git
+    #     reference: main
+    #     capture: mirror          # mirror | reference
+
+  # Databases are captured through their engine's consistency mechanism —
+  # never by copying live database files. For a PostgreSQL database:
+  # databases:
+  #   - name: main
+  #     kind: postgresql           # postgresql | mysql | mariadb | sqlite
+  #     url_env: "{NAME}_DATABASE_URL"   # the env var holding the connection string
+  #     consistency:
+  #       logical:
+  #         format: custom         # custom (-Fc) | sql
+  # For a SQLite database use `path: /srv/{name}/app.db` instead of
+  # `url_env`, and `format: sql` (the backup API only produces plain SQL).
+
+  # Docker volumes:
+  # volumes:
+  #   - name: "{name}_data"
+  #     capture: direct            # direct | sidecar | pause-first
+  #     container: app             # pause-first only: the writer container to pause
+  #     image: alpine:3.20         # sidecar only: the capture container image
+  # sidecar captures through a read-only sidecar container (works where the
+  # host cannot reach the volume's mountpoint — e.g. Docker Desktop); it
+  # pulls the declared image (default "alpine") on first use.
+"#;
+
+/// The shared tail after the storage block: retention, verification, and
+/// the ordered restore procedure.
+const TAIL: &str = r#"
+  # Retention is deterministic and explainable; at least one count must be
+  # non-zero (all-zero would delete everything on the first prune).
+  retention:
+    keep_last: 14
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
+
+  # Verification: the level a snapshot must reach before it counts as healthy
+  # (L1 command succeeded … L6 full recovery rehearsal). The schedule runs
+  # through `vaultline schedule run` or the generated systemd timer. App
+  # checks are shell-free argv commands run against the rehearsal (CWD is the
+  # rehearsal root, VAULTLINE_REHEARSAL_DIR names it):
+  verification:
+    level: 3
+    # schedule: "0 3 * * 7"
+    # app_checks:
+    #   - name: pg-integrity
+    #     command: psql
+    #     args: ["-c", "SELECT 1"]
+  # Level L6 requires the rehearsal root:
+  # rehearsal:
+  #   target: /srv/rehearsal/{name}
+
+  # The ordered restore procedure — what a fresh host follows to reconstruct
+  # this application after a disaster.
+  restore:
+    steps:
+      - restore_files:
+          source: uploads
+          target: /srv/{name}/uploads
+    # Cross-platform restore: declared production paths translated to this
+    # host's layout (longest prefix wins; later entries break ties; also
+    # `vaultline restore --path-map from=to`, which overrides on ties):
+    # path_map:
+    #   - from: /srv
+    #     to: C:/srv
+    # - restore_database:
+    #     database: main
+    #     target_database: "{name}"
+    # - restore_volume:
+    #     volume: "{name}_data"
+    # - wait_healthy:
+    #     url: http://localhost:3000/health
+"#;
+
+/// The local template: the repository lives in a plain directory here.
+const LOCAL: &str = r#"
+  # WHERE the snapshot repository lives (ADR-V0-4). A local directory on
+  # this host:
+  storage:
+    kind: local
+    path: /var/backups/{name}          # CHANGE: the repository directory
+    password_env: RESTIC_PASSWORD_{NAME}
+    # repository: "{name}"          # repository name (default: the application name)
+"#;
+
+/// The s3 template: any S3-compatible object storage (AWS, MinIO, Wasabi,
+/// Backblaze B2's S3 API, …).
+const S3: &str = r#"
+  # WHERE the snapshot repository lives (ADR-V0-4). Any S3-compatible
+  # object storage. `region` names the env var exported as AWS_DEFAULT_REGION;
+  # the key/secret names are conventional but can be any env vars you export.
+  storage:
+    kind: s3
+    endpoint: https://s3.example.com    # CHANGE: the S3-compatible endpoint
+    bucket: "{name}-backups"           # CHANGE: the bucket name
+    region: AWS_DEFAULT_REGION
+    access_key_env: AWS_ACCESS_KEY_ID
+    secret_key_env: AWS_SECRET_ACCESS_KEY
+    password_env: RESTIC_PASSWORD_{NAME}
+    # repository: "{name}"          # repository name (default: the application name)
+"#;
+
+/// The sftp template: repositories live on a server Vaultline reaches over
+/// SSH (SFTP — the encrypted file-transfer protocol, NOT plaintext FTP).
+const SFTP: &str = r#"
+  # WHERE the snapshot repository lives (ADR-V0-4). A server reached over
+  # SFTP (SSH file transfer — encrypted; NOT plaintext FTP, which Vaultline
+  # deliberately does not support, see docs/vps.md). `key_file` wires
+  # non-interactive key authentication and `known_hosts` verifies the
+  # server key — both optional but recommended; see docs/config.md.
+  storage:
+    kind: sftp
+    host: backup.example.com        # CHANGE: the SSH server
+    port: 22
+    user: vaultline                 # CHANGE: the SSH user
+    path: /srv/backups              # CHANGE: the remote directory holding repositories
+    # key_file: /root/.ssh/id_backup        # optional: the SSH private key
+    # known_hosts: /etc/ssh/ssh_known_hosts  # optional: server-key verification
+    password_env: RESTIC_PASSWORD_{NAME}
+    # repository: "{name}"          # repository name (default: the application name)
+"#;
+
+/// Render the template for a backend and an application name. The name must
+/// already have passed [`vaultline_core::config::validate_application_name`].
+pub fn render(kind: TemplateKind, name: &str) -> String {
+    let template = match kind {
+        TemplateKind::Local => LOCAL,
+        TemplateKind::S3 => S3,
+        TemplateKind::Sftp => SFTP,
+    };
+    let body = format!("{HEADER}{BODY}{template}{TAIL}");
+    body.replace("{name}", name)
         .replace("{NAME}", &name.to_uppercase())
 }
 
@@ -123,25 +222,120 @@ mod tests {
     use super::*;
     use vaultline_core::config::{parse_str, validate};
 
-    /// The template must always be a valid configuration for any legal name —
-    /// `init` promises to write a file that `validate` accepts.
-    #[test]
-    fn rendered_template_validates() {
-        let contents = render("thornwa");
+    fn rendered_validates(kind: TemplateKind) {
+        let contents = render(kind, "thornwa");
         let outcome = validate(parse_str(&contents).expect("template parses"));
         assert!(
             outcome.is_valid(),
-            "template failed validation: {:?}",
+            "{} template failed validation: {:?}",
+            kind.name(),
             outcome.errors
         );
         assert!(
             outcome.warnings.is_empty(),
-            "template should not warn: {:?}",
+            "{} template should not warn: {:?}",
+            kind.name(),
             outcome.warnings
         );
         let app = outcome.application.expect("application");
         assert_eq!(app.name, "thornwa");
-        assert_eq!(app.sources.len(), 2);
+        assert_eq!(app.sources.len(), 1);
         assert_eq!(app.restore.steps.len(), 1);
+    }
+
+    /// The template must always be a valid configuration for any legal name —
+    /// `init` promises to write a file that `validate` accepts, per backend.
+    #[test]
+    fn rendered_local_template_validates() {
+        rendered_validates(TemplateKind::Local);
+        let contents = render(TemplateKind::Local, "thornwa");
+        let outcome = validate(parse_str(&contents).unwrap());
+        match outcome.application.unwrap().storage.kind {
+            vaultline_core::model::StorageKind::Local { .. } => {}
+            other => panic!("local template produced {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rendered_s3_template_validates() {
+        rendered_validates(TemplateKind::S3);
+        let contents = render(TemplateKind::S3, "thornwa");
+        let outcome = validate(parse_str(&contents).unwrap());
+        match outcome.application.unwrap().storage.kind {
+            vaultline_core::model::StorageKind::S3Compatible { .. } => {}
+            other => panic!("s3 template produced {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rendered_sftp_template_validates() {
+        rendered_validates(TemplateKind::Sftp);
+        let contents = render(TemplateKind::Sftp, "thornwa");
+        let outcome = validate(parse_str(&contents).unwrap());
+        match outcome.application.unwrap().storage.kind {
+            vaultline_core::model::StorageKind::Sftp { .. } => {}
+            other => panic!("sftp template produced {other:?}"),
+        }
+    }
+
+    /// Secrets appear only as `*_env` names — never as literal values.
+    #[test]
+    fn templates_never_contain_literal_credentials() {
+        for kind in TemplateKind::ALL {
+            let contents = render(kind, "thornwa");
+            // A literal credential would be `password: <value>` /
+            // `secret_key: <value>` — the templates only ever carry the
+            // `*_env` names.
+            assert!(
+                !contents.contains("password:"),
+                "{} template contains a literal password",
+                kind.name()
+            );
+            assert!(
+                !contents.contains("secret_key:"),
+                "{} template contains a literal secret key",
+                kind.name()
+            );
+        }
+    }
+
+    /// Every secret field in every template uses the `*_env` convention.
+    #[test]
+    fn templates_keep_env_var_convention() {
+        for kind in TemplateKind::ALL {
+            let contents = render(kind, "thornwa");
+            assert!(contents.contains("password_env:"), "{}", kind.name());
+        }
+        for line in render(TemplateKind::S3, "thornwa").lines() {
+            let trimmed = line.trim_start();
+            // `region` is the one credential field that is not `*_env`-named;
+            // its value IS the env-var name by the schema's documented
+            // semantics (exported as AWS_DEFAULT_REGION).
+            if trimmed.starts_with("access_key") || trimmed.starts_with("secret_key") {
+                assert!(
+                    trimmed.contains("_env:"),
+                    "s3 credential line is not an env-var name: {line}"
+                );
+            }
+            if trimmed.starts_with("region") {
+                assert!(
+                    trimmed.ends_with("AWS_DEFAULT_REGION"),
+                    "s3 region line does not name an env var: {line}"
+                );
+            }
+        }
+    }
+
+    /// The values a new user must replace are marked with `# CHANGE`.
+    #[test]
+    fn template_must_change_values_are_marked() {
+        for kind in TemplateKind::ALL {
+            let contents = render(kind, "thornwa");
+            assert!(
+                contents.contains("# CHANGE"),
+                "{} template marks no must-change values",
+                kind.name()
+            );
+        }
     }
 }

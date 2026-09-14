@@ -42,7 +42,7 @@ pub enum TimerCommand {
 
 #[derive(clap::Args)]
 pub struct TimerGenerateArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// The directory the unit files are written to.
@@ -52,7 +52,7 @@ pub struct TimerGenerateArgs {
 
 #[derive(clap::Args)]
 pub struct TimerInstallArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Also start the timers (systemctl enable --now).
@@ -348,14 +348,14 @@ mod tests {
         let (service, timer, unit) = build_units(
             &app,
             "/usr/bin/vaultline",
-            "/etc/vaultline/thornwa.toml",
+            "/etc/vaultline/thornwa.yml",
             Job::Backup,
         )
         .expect("built")
         .expect("some");
         assert_eq!(unit, "vaultline-thornwa");
         assert!(service.contains(
-            "ExecStart=/usr/bin/vaultline backup run --config /etc/vaultline/thornwa.toml"
+            "ExecStart=/usr/bin/vaultline backup run --config /etc/vaultline/thornwa.yml"
         ));
         assert!(service.contains("[Service]\nType=oneshot"));
         assert!(timer.contains("OnCalendar=*-*-* 2:30:00"));
@@ -370,7 +370,7 @@ mod tests {
         let (service, timer, unit) = build_units(
             &app,
             "/usr/bin/vaultline",
-            "/etc/vaultline/thornwa.toml",
+            "/etc/vaultline/thornwa.yml",
             Job::Verify,
         )
         .expect("built")

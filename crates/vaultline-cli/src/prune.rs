@@ -25,7 +25,7 @@ use crate::metrics;
 
 #[derive(clap::Args)]
 pub struct BackupPruneArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Apply the plan: forget the snapshots the policy does not keep and

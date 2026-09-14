@@ -33,7 +33,7 @@ use crate::metrics;
 #[derive(clap::Args)]
 pub struct BackupRunArgs {
     /// The configuration file (one application per file).
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout (exit code unchanged).
@@ -43,7 +43,7 @@ pub struct BackupRunArgs {
 
 #[derive(clap::Args)]
 pub struct BackupListArgs {
-    #[arg(long, default_value = "vaultline.toml")]
+    #[arg(long, default_value = "vaultline.yml")]
     pub config: PathBuf,
 
     /// Machine-readable result on stdout.
