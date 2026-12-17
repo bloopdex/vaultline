@@ -15,6 +15,49 @@ threat → boundary → defense → status.
   restic repository with its own password; wrong passwords surface as
   configuration errors, never fallbacks.
 
+## Remote storage transport (ADR-011)
+
+- **Threat**: an attacker on the network path reads or captures the
+  storage login, impersonates the storage server, or redirects the
+  connection.
+- **Boundary**: the connection between this host and the repository's
+  server (sftp, ftp).
+- **Defense**:
+  - **Repository contents are encrypted before they leave the host**
+    (restic, above) on every transport, including plaintext FTP. The
+    transport protects the *login* and the *metadata*: whoever holds the
+    storage credentials can delete or replace repository files. restic
+    detects tampering, but cannot undo a deletion.
+  - **SFTP**: the server's host key is verified by OpenSSH. With
+    `known_hosts` declared, that file is authoritative
+    (`StrictHostKeyChecking=yes`, which overrides `~/.ssh/config`): an
+    unknown or changed key fails and is never learned. Without it, the
+    user's ssh configuration governs (an `accept-new` setting there means
+    trust-on-first-use; declare `known_hosts` to rule that out). Hosts
+    that could reach ssh's argv as an option (a leading `-`) are
+    rejected by validation.
+  - **FTP**: `tls` must be declared. `explicit`/`implicit` are FTPS with
+    the server certificate **always** verified against the system trust
+    store; Vaultline exposes no switch to skip it, pins rclone's
+    `no_check_certificate=false` in the connection string, and forces the
+    global `RCLONE_NO_CHECK_CERTIFICATE=false` (the one variable that
+    otherwise disables verification). Every non-secret setting lives in
+    the connection string, so stray `RCLONE_FTP_*` variables cannot
+    redirect the login, and the user's `rclone.conf` is ignored
+    (`RCLONE_CONFIG=""`). `tls: none` (plaintext) is allowed only as an
+    explicit choice: it warns at `validate`, on every command that touches
+    the repository, and in the `validate`/`status` storage label.
+  - Passwords (repository, FTP) reach child processes only through the
+    environment, never argv; the FTP password is obscured for rclone on
+    stdin.
+- **Status**: enforced and integration-tested against loopback servers
+  (`tests/remote_storage.rs`): unknown and changed host keys refused with
+  `known_hosts` untouched, a rejected key, an untrusted FTPS certificate
+  refused even with the disabling variables set, stray `RCLONE_FTP_*`
+  variables and a decoy `rclone.conf` ignored, and no password (or its
+  obscured form, or private-key material) in any output at trace
+  logging.
+
 ## Key and credential management
 
 - **Threat**: secrets leak through configuration files, backups of the
@@ -131,6 +174,13 @@ threat → boundary → defense → status.
   both live under the per-snapshot rehearsal directory.
 - **Status**: enforced and integration-tested (live-holder refusal,
   dead-holder reclaim, vanished-source abort, rehearsal isolation).
+  Corrected in the ADR-011 round: a lock written by a real run records
+  the holder's start time, and for a dead holder that probe has no
+  answer. Until then the silence counted as "alive", so a crashed run's
+  lock was never reclaimed (the dead-holder test only covered the
+  pid-only lock shape). Now a pid that no longer exists is dead;
+  start-time comparison applies to live pids only. Regression test:
+  `a_crashed_holder_with_a_recorded_start_time_is_reclaimed`.
 
 ## Destructive actions (prune)
 

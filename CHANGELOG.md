@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
+(ADR-011).
+
+- **`kind: ftp` storage** goes through restic's rclone backend (rclone
+  is a runtime tool for ftp only, located through `VAULTLINE_RCLONE_BIN`
+  or PATH; no new crate). `tls: explicit | implicit | none` is
+  **required, with no default**. `none` (plaintext FTP) validates, but
+  `validate` warns, every command that connects to the repository logs a
+  warning, and doctor/status label it "PLAINTEXT — unencrypted". The
+  password comes from `ftp_password_env` and is passed to rclone obscured
+  through the child environment, never on argv. Every non-secret setting
+  is pinned in an on-the-fly connection string. `RCLONE_CONFIG` is
+  emptied and `RCLONE_NO_CHECK_CERTIFICATE` is forced to false, so
+  neither an `rclone.conf` nor stray `RCLONE_FTP_*` variables can
+  redirect the connection or turn off certificate verification (proven
+  by test). Passive mode only. `vaultline init --template ftp` generates
+  an FTPS definition. `doctor` checks for rclone when ftp storage is
+  configured.
+- **SFTP hardening.** `host` can no longer smuggle an ssh option:
+  restic passes it to ssh with no `--`, so a host starting with `-` is
+  rejected, along with whitespace, `@`, `/`, quotes and control
+  characters. A declared `known_hosts` file is authoritative
+  (`StrictHostKeyChecking=yes`, so unknown or changed keys are refused).
+  Every sftp target gets `ConnectTimeout=30`, `ServerAliveInterval=15`
+  and `ServerAliveCountMax=4`, so a silent server fails in about 30 s
+  instead of hanging.
+- **Clearer transport errors.** SFTP host-key and authentication
+  failures, an SFTP session that cannot start, an FTP login rejection,
+  FTPS certificate failures and FTP timeouts are named in the error,
+  ahead of restic's own message.
+- **Fix (reliability): a crashed run's state lock is reclaimed again.**
+  Locks that recorded a process start time treated a dead holder as
+  alive, so after a real crash every later run refused to start until
+  the lock file was deleted by hand. Liveness is now checked first. On
+  Linux this uses `/proc/<pid>`, which, unlike `kill -0`, also sees
+  other users' processes. A regression test covers it.
+- **Fix: `doctor` no longer aborts on a storage setup error** (an unset
+  FTP password variable, a missing rclone). It is reported as a failed
+  `storage` check, and the rest of the report is still printed.
+- **Tests:** `tests/remote_storage.rs` (FTP/FTPS/SFTP against loopback
+  rclone servers, including failure, interruption and secret-leak
+  cases), plus new config, template, CLI and lock tests. CI installs a
+  pinned, checksum-verified rclone on the ubuntu job.
+- Internal: `restic_sftp_opts` is renamed to `restic_storage_opts`.
+  `doctor` checks each dump tool once, even when MySQL and MariaDB share
+  one.
+
 ## 2.0.0 — 2026-09-14
 
 The configuration format becomes **YAML** and `vaultline init` becomes a

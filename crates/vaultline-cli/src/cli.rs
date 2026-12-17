@@ -391,6 +391,9 @@ fn storage_label(storage: &vaultline_core::model::StorageTarget) -> String {
         vaultline_core::model::StorageKind::Local { .. } => "local".to_string(),
         vaultline_core::model::StorageKind::S3Compatible { .. } => "s3".to_string(),
         vaultline_core::model::StorageKind::Sftp { .. } => "sftp".to_string(),
+        vaultline_core::model::StorageKind::Ftp { tls, .. } => {
+            crate::ops::ftp_label(*tls).to_string()
+        }
     }
 }
 
@@ -497,7 +500,7 @@ mod tests {
 
     #[test]
     fn prompt_backend_retries_then_accepts() {
-        let mut reader = "bogus\n9\nftp\n1\n".as_bytes();
+        let mut reader = "bogus\n9\ngcs\n1\n".as_bytes();
         let mut writer = Vec::new();
         assert_eq!(
             prompt_backend(&mut reader, &mut writer).unwrap(),
@@ -505,6 +508,18 @@ mod tests {
         );
         let printed = String::from_utf8(writer).unwrap();
         assert!(printed.contains("not a supported backend"), "{printed}");
+    }
+
+    #[test]
+    fn prompt_backend_offers_ftp_last() {
+        for input in ["4\n", "ftp\n"] {
+            let mut reader = input.as_bytes();
+            let mut writer = Vec::new();
+            assert_eq!(
+                prompt_backend(&mut reader, &mut writer).unwrap(),
+                TemplateKind::Ftp
+            );
+        }
     }
 
     #[test]

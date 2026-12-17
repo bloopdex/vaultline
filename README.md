@@ -15,9 +15,11 @@ compression, or encryption.
    restic binary.
 
 2. **Create a configuration** — run `vaultline init` and pick a storage
-   backend template: `local`, `s3`, or `sftp` — the three backends Vaultline
-   implements. (FTP is deliberately not supported; see
-   [docs/vps.md](docs/vps.md) for why and what to use instead.)
+   backend template: `local`, `s3`, `sftp`, or `ftp` — the four backends
+   Vaultline implements. Prefer `sftp` for a remote server. `ftp` exists
+   for servers that offer nothing else: it is generated with FTPS, and
+   plaintext FTP (`tls: none`) sends the FTP password unencrypted — see
+   [docs/vps.md](docs/vps.md#ftp-and-ftps).
 
    ```sh
    vaultline init                    # interactive: prompts for name + backend
@@ -132,8 +134,14 @@ defining end-to-end test.
 - `vaultline version` — the versioned surfaces (binary, state schema,
   engine) in human and machine forms
 - storage backends: local (fully integration-tested), S3-compatible
-  (proven against MinIO), SFTP (key-file/known-hosts wiring, or
-  agent/ssh-config auth — both proven by the end-to-end test)
+  (proven against MinIO), SFTP (key-file/known-hosts wiring with
+  enforced host-key verification and connection timeouts, or
+  agent/ssh-config auth), and FTP/FTPS through restic's rclone backend
+  (FTPS with certificate verification always on; plaintext only by an
+  explicit `tls: none`, which warns on every run) — SFTP and FTP proven
+  against loopback servers, including unknown/changed host keys,
+  untrusted certificates, rejected logins, stalled servers, and
+  interrupted uploads (ADR-011)
 - the canonical recovery model (ADR-003), typed YAML configuration
   (ADR-004, ADR-010), the error model with documented exit codes,
   structured logging, named metrics, the benchmark baseline with a
@@ -169,7 +177,9 @@ powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 2.0.0
 ```
 
 The only runtime requirement is a restic binary (plus the dump tools a
-definition's databases need — docs/cli.md's tool table).
+definition's databases need — docs/cli.md's tool table — and, for `ftp`
+storage only, an rclone binary: `apt install rclone`, or
+`VAULTLINE_RCLONE_BIN`).
 
 Exit codes: `0` success · `1` operational failure · `2` usage/config error.
 Logs are JSON lines on stderr; stdout carries machine-readable command output.
@@ -177,7 +187,7 @@ Logs are JSON lines on stderr; stdout carries machine-readable command output.
 ## Documentation
 
 - [docs/index.md](docs/index.md) — the documentation tree
-- [docs/vps.md](docs/vps.md) — VPS setup: SFTP storage, scheduling, logs
+- [docs/vps.md](docs/vps.md) — VPS setup: SFTP (and FTP/FTPS) storage, scheduling, logs
 - [docs/disaster-recovery.md](docs/disaster-recovery.md) — the VPS-disappears runbook
 - [docs/adr/](docs/adr/) — architecture decision records
 - [docs/architecture.md](docs/architecture.md) — design and crate layout

@@ -18,7 +18,7 @@ use vaultline_core::model::DatabaseType;
 use vaultline_core::retention::plan;
 use vaultline_core::state::State;
 
-use crate::backup::{repo_url, resolve_password, restic_sftp_opts, state_dir, storage_envs};
+use crate::backup::{repo_url, resolve_password, restic_storage_opts, state_dir, storage_envs};
 use crate::database::locate_tool;
 use crate::engine::Restic;
 
@@ -159,16 +159,23 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         }),
     }
 
-    // Dump tools: one check per distinct engine kind declared.
+    // Dump tools: one check per distinct engine kind declared; plus rclone,
+    // which restic needs for ftp storage (ADR-011).
     if let Some(app) = &app {
-        let mut kinds: Vec<DatabaseType> = Vec::new();
+        let mut tools: Vec<(&str, &str)> = Vec::new();
         for db in &app.databases {
-            if !kinds.contains(&db.kind) {
-                kinds.push(db.kind);
+            let tool = dump_tool_for(db.kind);
+            if !tools.contains(&tool) {
+                tools.push(tool);
             }
         }
-        for kind in kinds {
-            let (env_name, tool_name) = dump_tool_for(kind);
+        if matches!(
+            app.storage.kind,
+            vaultline_core::model::StorageKind::Ftp { .. }
+        ) {
+            tools.push(("VAULTLINE_RCLONE_BIN", "rclone"));
+        }
+        for (env_name, tool_name) in tools {
             let name = format!("tool:{tool_name}");
             match locate_tool(env_name, tool_name) {
                 Ok(path) => match probe_version(&path) {
@@ -237,10 +244,14 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
                     // restic's own check already reported this.
                 }
                 Ok(restic) => {
-                    let repo = repo_url(app)?;
-                    let extra_envs = storage_envs(app)?;
-                    let sftp_opts = restic_sftp_opts(app).unwrap_or_default();
-                    match restic.list_snapshots(&repo, &password, &extra_envs, &sftp_opts) {
+                    // A storage setup error (unset FTP password, missing
+                    // rclone) is a failed check, not an aborted report.
+                    let listed = repo_url(app).and_then(|repo| {
+                        let extra_envs = storage_envs(app)?;
+                        let storage_opts = restic_storage_opts(app)?;
+                        restic.list_snapshots(&repo, &password, &extra_envs, &storage_opts)
+                    });
+                    match listed {
                         Ok(snapshots) => checks.push(Check {
                             name: "storage".to_string(),
                             status: CheckStatus::Ok,
@@ -466,6 +477,17 @@ fn storage_label(storage: &vaultline_core::model::StorageTarget) -> &'static str
         vaultline_core::model::StorageKind::Local { .. } => "local",
         vaultline_core::model::StorageKind::S3Compatible { .. } => "s3",
         vaultline_core::model::StorageKind::Sftp { .. } => "sftp",
+        vaultline_core::model::StorageKind::Ftp { tls, .. } => ftp_label(*tls),
+    }
+}
+
+/// The ftp storage label always names its transport security — plaintext
+/// FTP is never shown as a bare "ftp" (ADR-011).
+pub(crate) fn ftp_label(tls: vaultline_core::model::FtpTls) -> &'static str {
+    match tls {
+        vaultline_core::model::FtpTls::Explicit => "ftp (FTPS, explicit TLS)",
+        vaultline_core::model::FtpTls::Implicit => "ftp (FTPS, implicit TLS)",
+        vaultline_core::model::FtpTls::None => "ftp (PLAINTEXT — unencrypted)",
     }
 }
 

@@ -34,7 +34,7 @@ use vaultline_core::model::{
 };
 use vaultline_core::state::State;
 
-use crate::backup::{repo_url, resolve_password, restic_sftp_opts, storage_envs};
+use crate::backup::{repo_url, resolve_password, restic_storage_opts, storage_envs};
 use crate::engine::Restic;
 use crate::metrics;
 
@@ -515,8 +515,8 @@ fn run_engine_recovery(app: &Application, args: &RestoreArgs) -> Result<()> {
     let password = resolve_password(app)?;
     let repo = repo_url(app)?;
     let extra_envs = storage_envs(app)?;
-    let sftp_opts = restic_sftp_opts(app).unwrap_or_default();
-    let snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &sftp_opts)?;
+    let storage_opts = restic_storage_opts(app)?;
+    let snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &storage_opts)?;
     if snapshots.is_empty() {
         return Err(VaultlineError::new(
             ErrorKind::Operational,
@@ -595,7 +595,7 @@ fn run_engine_recovery(app: &Application, args: &RestoreArgs) -> Result<()> {
         &repo,
         &password,
         &extra_envs,
-        &sftp_opts,
+        &storage_opts,
     )?;
     if !output.status.success() {
         // The recorded Windows timestamp quirk: the files may still be
@@ -664,7 +664,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
     let password = resolve_password(&app)?;
     let repo = repo_url(&app)?;
     let extra_envs = storage_envs(&app)?;
-    let sftp_opts = restic_sftp_opts(&app).unwrap_or_default();
+    let storage_opts = restic_storage_opts(&app)?;
 
     let started = Instant::now();
     let stage_root = args.target.join(".vaultline").join(&snapshot.id);
@@ -700,7 +700,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         &repo,
         &password,
         &extra_envs,
-        &sftp_opts,
+        &storage_opts,
         &restored_root,
     )?;
     if !restore_output.status.success() {
@@ -1653,10 +1653,10 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
     let password = resolve_password(&app)?;
     let repo = repo_url(&app)?;
     let extra_envs = storage_envs(&app)?;
-    let sftp_opts = restic_sftp_opts(&app).unwrap_or_default();
+    let storage_opts = restic_storage_opts(&app)?;
 
     // L3: the engine still has the snapshot we recorded.
-    let engine_snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &sftp_opts)?;
+    let engine_snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &storage_opts)?;
     // restic's `snapshots --json` lists SHORT ids (8 chars); the state
     // records the full 64-char id — match by the full id's prefix.
     let engine_has_snapshot = engine_snapshots.iter().any(|line| {
@@ -1697,7 +1697,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             &repo,
             &password,
             &extra_envs,
-            &sftp_opts,
+            &storage_opts,
             scratch.path(),
         )?;
         if !output.status.success() {
@@ -1769,7 +1769,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                         &repo,
                         &password,
                         &extra_envs,
-                        &sftp_opts,
+                        &storage_opts,
                         scratch.path(),
                     )?;
                     let _ = output;
@@ -1830,7 +1830,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             &repo,
             &password,
             &extra_envs,
-            &sftp_opts,
+            &storage_opts,
         )?);
         reached = vaultline_core::model::VerificationLevel::L6;
         record_reached(&mut state, &state_path, &app.name, &snapshot.id, reached);

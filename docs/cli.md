@@ -28,7 +28,7 @@ vaultline --version
 ### `vaultline init`
 
 ```
-vaultline init [--name <name>] [--template <local|s3|sftp>] [--config <path>]
+vaultline init [--name <name>] [--template <local|s3|sftp|ftp>] [--config <path>]
 ```
 
 - `--name` — the application name for the template; must satisfy the
@@ -36,8 +36,8 @@ vaultline init [--name <name>] [--template <local|s3|sftp>] [--config <path>]
   is prompted (empty input = `example-app`); without a terminal the
   default applies.
 - `--template` — the storage backend template. Only the backends
-  Vaultline implements are selectable: `local`, `s3`, `sftp` (FTP is
-  deliberately not supported — ADR-004; GCS/Azure are unimplemented —
+  Vaultline implements are selectable: `local`, `s3`, `sftp`, `ftp`
+  (ftp is listed last and generated with FTPS — ADR-011; GCS/Azure are unimplemented —
   ADR-009). On a terminal, a missing `--template` shows the numbered
   list and prompts (empty input = `local`); **without a terminal the
   flag is required** (exit 2 naming the kinds — scripts must be
@@ -276,7 +276,7 @@ vaultline doctor [--config <path>] [--json]
 vaultline status [--config <path>] [--json]
 ```
 
-`doctor` checks the environment — configuration, restic, the dump tools
+`doctor` checks the environment — configuration, restic, rclone for ftp storage, the dump tools
 the definition needs (one check per engine kind), the state file, and
 storage connectivity (a warning when the password environment variable
 is unset) — each as ok/warning/error with details. Exit 0 only when
@@ -325,6 +325,7 @@ override or PATH:
 | mysqldump | `VAULTLINE_MYSQLDUMP` | MySQL/MariaDB dumps |
 | mysql | `VAULTLINE_MYSQL` | MySQL/MariaDB restores |
 | sqlite3 | `VAULTLINE_SQLITE3` | SQLite backups (the Online Backup API) |
+| rclone | `VAULTLINE_RCLONE_BIN` | `kind: ftp` storage only — restic's rclone backend + `rclone obscure` (ADR-011) |
 | git | — | git mirror sources |
 | docker | — | docker-volume mountpoint resolution |
 | ssh | — | the sftp backend's transport (restic execs the native client) |

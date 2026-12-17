@@ -23,7 +23,7 @@ The documentation tree, organized by concern.
 ## Quality & operations
 
 - [vps.md](vps.md) — the VPS walkthrough: SFTP storage, scheduling with
-  systemd timers, and why FTP is not supported
+  systemd timers, and FTP/FTPS for servers that offer nothing else
 - [disaster-recovery.md](disaster-recovery.md) — the VPS-disappears
   runbook (discover, restore, verify, and the raw-recovery fallback)
 - [security.md](security.md) — the threat model (threat → boundary →

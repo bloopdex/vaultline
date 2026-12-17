@@ -352,6 +352,43 @@ fn doctor_reports_health_and_failures() {
         .stdout(predicate::str::contains("error\trestic"));
 }
 
+/// A storage setup error (here: the FTP password variable is unset) is a
+/// failed storage check in a complete report, not an aborted doctor run.
+#[test]
+fn doctor_reports_a_storage_setup_error_as_a_failed_check() {
+    let Some(mut cmd) = op_cmd() else {
+        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    };
+    let fixture = Fixture::new();
+    let ftp = CONFIG
+        .replace(
+            "    kind: local\n    path: \"{repo_parent}\"",
+            "    kind: ftp\n    host: 127.0.0.1\n    port: 21\n    user: backup\n    ftp_password_env: VAULTLINE_TEST_UNSET_FTP_PASSWORD\n    path: backups\n    tls: explicit",
+        )
+        .replace(
+            "{uploads}",
+            &fixture._dir.path().display().to_string().replace('\\', "/"),
+        );
+    assert!(
+        ftp.contains("kind: ftp"),
+        "the fixture storage block changed"
+    );
+    std::fs::write(&fixture.config, ftp).expect("config");
+
+    cmd.args(["doctor", "--config"]).arg(&fixture.config);
+    fixture.envs(&mut cmd);
+    cmd.env_remove("VAULTLINE_TEST_UNSET_FTP_PASSWORD")
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("ok\tconfig"))
+        .stdout(predicate::str::contains("error\tstorage"))
+        .stdout(predicate::str::contains(
+            "VAULTLINE_TEST_UNSET_FTP_PASSWORD",
+        ));
+}
+
 /// doctor --json carries the per-check statuses.
 #[test]
 fn doctor_json_payload_is_structured() {
@@ -551,6 +588,53 @@ fn stale_lock_is_refused_while_alive_and_reclaimed_when_dead() {
         .args(["backup", "run", "--config"])
         .arg(&fixture.config)
         .assert()
+        .success()
+        .stderr(predicate::str::contains("reclaiming the stale lock"))
+        .stdout(predicate::str::contains("backup complete"));
+}
+
+/// Regression (found by the ADR-011 interrupted-upload test): the lock a
+/// REAL run writes records its start time, and a crashed holder's pid no
+/// longer exists — the start-time probe cannot answer for it. That
+/// unanswered probe used to read as "alive", so a crashed run's lock was
+/// never reclaimed (every later run refused) on Linux and Windows alike;
+/// the test above only covered the pid-only lock shape of earlier builds.
+#[test]
+fn a_crashed_holder_with_a_recorded_start_time_is_reclaimed() {
+    let Some(mut cmd) = op_cmd() else {
+        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    };
+    let fixture = Fixture::new();
+    let mut holder = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .expect("holder")
+    } else {
+        Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("holder")
+    };
+    let Some(started) = vaultline_cli::backup::process_started(holder.id()) else {
+        eprintln!("skipping: no start-time probe on this platform (pid-only locks)");
+        let _ = holder.kill();
+        return;
+    };
+    let pid = holder.id();
+    let _ = holder.kill();
+    let _ = holder.wait();
+    std::fs::create_dir_all(fixture.state_dir()).expect("state dir");
+    std::fs::write(
+        fixture.state_dir().join("lock"),
+        format!("pid {pid}\nstarted {started}\n"),
+    )
+    .expect("lock file");
+
+    cmd.args(["backup", "run", "--config"]).arg(&fixture.config);
+    fixture.envs(&mut cmd);
+    cmd.assert()
         .success()
         .stderr(predicate::str::contains("reclaiming the stale lock"))
         .stdout(predicate::str::contains("backup complete"));

@@ -244,8 +244,8 @@ fn restore_refuses_to_overwrite_existing_files() {
 /// the files land at the mapped location.
 #[test]
 fn cross_platform_restore_lands_at_the_mapped_target() {
-    if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        eprintln!("skipping: restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -295,8 +295,8 @@ fn cross_platform_restore_lands_at_the_mapped_target() {
 /// prefix length (ties go to the later entry — the CLI comes last).
 #[test]
 fn cli_path_map_overrides_the_configuration_on_a_tie() {
-    if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        eprintln!("skipping: restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();

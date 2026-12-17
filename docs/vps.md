@@ -1,17 +1,16 @@
-# VPS setup — SFTP storage, scheduling, and recovery
+# VPS setup — SFTP (or FTP/FTPS) storage, scheduling, and recovery
 
 The practical walkthrough for running Vaultline on a Linux VPS: storing
 snapshots on a second server over **SFTP**, scheduling with systemd
 timers, and recovering when the VPS itself disappears.
 
-> **Why SFTP, not FTP.** Vaultline deliberately does **not** support FTP
-> or FTPS (ADR-004: plaintext credentials and data by default, no
-> resumability guarantees, weak metadata). If you were looking for "FTP",
-> SFTP is the drop-in encrypted alternative: same single-port,
-> server-based transfer model, but authenticated and encrypted over SSH,
+> **Prefer SFTP over FTP.** SFTP is authenticated and encrypted over SSH,
 > with server-key verification. Use `vaultline init --template sftp`
-> below — the workflow is otherwise identical to what an FTP setup would
-> be.
+> below. If the storage server offers **only** FTP, Vaultline supports
+> it too (ADR-011) — use FTPS (`tls: explicit` or `implicit`), never
+> plaintext if you can avoid it. See [FTP and FTPS](#ftp-and-ftps) at
+> the end. **FTPS is not SFTP**: FTPS is FTP wrapped in TLS
+> certificates; SFTP is a part of SSH.
 
 ## 1. Install
 
@@ -71,8 +70,24 @@ export RESTIC_PASSWORD_MY_APP='...'
 For the SFTP connection itself: without `key_file`, the native ssh client
 uses the agent or `~/.ssh/config` (the user Vaultline runs as must be
 able to log in non-interactively — `ssh-copy-id` an identity, or declare
-`key_file`). Declaring `known_hosts` verifies the server key instead of
-trusting the user's `~/.ssh/known_hosts`.
+`key_file`). Declaring `known_hosts` verifies the server key against
+that file **only**: an unknown or changed key fails, whatever
+`~/.ssh/config` says, and Vaultline never adds a key to the file.
+
+Set up the trust once, and check the fingerprint out of band (for
+example, against the provider's console) before you trust it:
+
+```sh
+ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_backup      # the backup key (no passphrase)
+ssh-copy-id -i /root/.ssh/id_backup.pub vaultline@backup.example.com
+ssh-keyscan -p 22 -t ed25519 backup.example.com > /etc/vaultline/known_hosts
+ssh-keygen -lf /etc/vaultline/known_hosts                 # compare this fingerprint
+```
+
+Passwords are not supported for SFTP (use a key). For a
+passphrase-protected key, load it into `ssh-agent` and omit `key_file`.
+Every sftp connection gets a 30-second connect timeout and keepalives,
+so a dead server fails in about a minute instead of hanging the run.
 
 ## 4. Validate
 
@@ -155,3 +170,73 @@ restore the state file and the definition, then `vaultline backup list`
 `vaultline restore latest --from-engine` recovers straight from the
 engine's snapshot list (raw recovery — the definition's restore procedure
 is skipped, so the operator picks the pieces).
+
+## FTP and FTPS
+
+Use this only when the storage server offers nothing better (shared
+hosting, a NAS, a legacy backup box). Vaultline reaches FTP through
+restic's rclone backend (ADR-011), so the host also needs **rclone**:
+
+```sh
+apt install rclone          # or point VAULTLINE_RCLONE_BIN at the binary
+vaultline init --name my-app --template ftp
+```
+
+The template is generated with FTPS. The storage block:
+
+```yaml
+  storage:
+    kind: ftp
+    host: ftp.example.com
+    port: 21                      # 990 for implicit FTPS
+    user: vaultline
+    ftp_password_env: FTP_PASSWORD_MY_APP
+    path: backups                 # relative to the login directory; /abs works too
+    tls: explicit                 # explicit | implicit | none — required
+    password_env: RESTIC_PASSWORD_MY_APP
+```
+
+```sh
+export FTP_PASSWORD_MY_APP='...'      # the FTP login
+export RESTIC_PASSWORD_MY_APP='...'   # the repository password (encryption)
+vaultline validate                    # storage ftp (FTPS, explicit TLS)
+vaultline doctor                      # probes rclone and the repository
+vaultline backup run
+```
+
+**What `tls` means:**
+
+| `tls` | Transport | Login and password | Repository contents |
+|---|---|---|---|
+| `explicit` | FTPS (`AUTH TLS`, usually port 21) | encrypted | encrypted (restic) |
+| `implicit` | FTPS on a TLS-only port (usually 990) | encrypted | encrypted (restic) |
+| `none` | **plaintext FTP** | **sent in clear text** | encrypted (restic) |
+
+With `tls: none`, anyone who can watch the network can capture the FTP
+login and then **delete or replace your backups**; they also see file
+names, sizes and timing. restic's encryption keeps the backup *contents*
+confidential and detects tampering, but it cannot undo deletion.
+Vaultline therefore never defaults to plaintext. `validate` warns, every
+command that connects to the repository logs the warning, and the label
+reads `ftp (PLAINTEXT — unencrypted)`.
+
+The FTPS certificate is always verified against the system trust store;
+there is no option to skip that. For a self-signed server, install its
+CA on the host (on Linux, `SSL_CERT_FILE` also works).
+
+**Troubleshooting FTP:**
+
+| Message | Meaning |
+|---|---|
+| `FTP login rejected` | wrong `user`, or the variable named by `ftp_password_env` |
+| `FTPS certificate verification failed` | the server's certificate is not trusted by this host |
+| `the FTP server did not answer in time` | wrong host/port, or `tls` does not match the server (an implicit/explicit mismatch stalls until rclone's timeout, 5 minutes by default) |
+| `rclone not found` | install rclone or set `VAULTLINE_RCLONE_BIN` |
+
+Timeouts and bandwidth come from rclone's own environment variables,
+which Vaultline passes through: `RCLONE_CONTIMEOUT` (connect, default
+1m), `RCLONE_TIMEOUT` (idle I/O, default 5m), `RCLONE_BWLIMIT`. A server
+that refuses writes for good (permissions, quota) is retried by restic
+for about 14 minutes before the run fails, and interrupted uploads leave
+partial files that the next applied prune removes. Neither ever becomes
+a recorded backup ([limitations](limitations.md)). Passive mode only.

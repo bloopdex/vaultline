@@ -237,6 +237,31 @@ pub enum StorageKind {
         #[serde(default)]
         known_hosts: Option<String>,
     },
+    /// An FTP/FTPS server, reached through restic's rclone backend
+    /// (ADR-011).
+    Ftp {
+        host: String,
+        port: u16,
+        user: String,
+        /// Environment variable holding the FTP login password — never a
+        /// literal.
+        ftp_password_env: String,
+        /// Directory on the server holding repositories.
+        path: String,
+        tls: FtpTls,
+    },
+}
+
+/// The FTP transport security, always declared explicitly (ADR-011): there
+/// is no default, so plaintext is never chosen silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FtpTls {
+    /// FTPS upgrading the control connection with `AUTH TLS`.
+    Explicit,
+    /// FTPS on a TLS-only port (usually 990).
+    Implicit,
+    /// Plaintext FTP: the login and all traffic are unencrypted.
+    None,
 }
 
 /// Retention is deterministic and explainable: `prune` must state, per

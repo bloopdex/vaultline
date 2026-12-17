@@ -18,7 +18,7 @@ use vaultline_core::retention::{RetentionAction, plan};
 use vaultline_core::state::{PruneRecord, State};
 
 use crate::backup::{
-    repo_url, resolve_password, restic_sftp_opts, state_dir, state_lock, storage_envs,
+    repo_url, resolve_password, restic_storage_opts, state_dir, state_lock, storage_envs,
 };
 use crate::engine::Restic;
 use crate::metrics;
@@ -113,8 +113,8 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let password = resolve_password(&app)?;
     let repo = repo_url(&app)?;
     let extra_envs = storage_envs(&app)?;
-    let sftp_opts = restic_sftp_opts(&app).unwrap_or_default();
-    let engine_snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &sftp_opts)?;
+    let storage_opts = restic_storage_opts(&app)?;
+    let engine_snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &storage_opts)?;
     let engine_has = |full_id: &str| {
         engine_snapshots.iter().any(|line| {
             line.get("id")
@@ -152,8 +152,8 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     }
 
     if !engine_ids.is_empty() {
-        restic.forget(&engine_ids, &repo, &password, &extra_envs, &sftp_opts)?;
-        restic.prune(&repo, &password, &extra_envs, &sftp_opts)?;
+        restic.forget(&engine_ids, &repo, &password, &extra_envs, &storage_opts)?;
+        restic.prune(&repo, &password, &extra_envs, &storage_opts)?;
     }
 
     // Hygiene (ADR-007, the Phase 7 candidate): a forgotten snapshot's

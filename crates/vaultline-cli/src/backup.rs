@@ -21,7 +21,7 @@ use tracing::{info, warn};
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
 use vaultline_core::model::{
-    Application, BackupSnapshot, CaptureSemantics, ConfigMetadata, EngineSnapshotRef,
+    Application, BackupSnapshot, CaptureSemantics, ConfigMetadata, EngineSnapshotRef, FtpTls,
     IntegrityInfo, RestoreMetadata, SourceKind, SourceManifest, SourceManifestEntry, StorageKind,
     VerificationLevel,
 };
@@ -56,7 +56,13 @@ pub struct BackupListArgs {
 /// platform probe cannot run, the answer is "alive" — a lock is never
 /// reclaimed without evidence of the holder's death.
 pub fn process_is_alive(pid: u32) -> bool {
-    #[cfg(unix)]
+    // /proc answers for every user's processes; `kill -0` reports EPERM —
+    // "dead" — for a live process owned by someone else.
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -129,9 +135,15 @@ pub fn process_started(pid: u32) -> Option<String> {
 /// liveness alone. Fail-safe: an unanswerable probe reads as alive —
 /// never reclaim without evidence.
 fn holder_is_alive(pid: u32, recorded_started: Option<&str>) -> bool {
+    // A pid that no longer exists is dead whatever the lock recorded: the
+    // start-time probe cannot answer for it, and reading that silence as
+    // "alive" kept every crashed run's lock forever (the ADR-011 finding).
+    if !process_is_alive(pid) {
+        return false;
+    }
     match recorded_started {
         Some(recorded) => process_started(pid).is_none_or(|current| current == recorded),
-        None => process_is_alive(pid),
+        None => true,
     }
 }
 
@@ -209,6 +221,25 @@ pub fn repo_url(app: &Application) -> Result<String> {
             path.trim_matches('/'),
             repo
         )),
+        // restic's rclone backend with an on-the-fly rclone remote (ADR-011):
+        // every non-secret setting lives in the connection string, which
+        // outranks any RCLONE_FTP_* variable in the environment (probed: a
+        // stray RCLONE_FTP_HOST otherwise redirects the login). host and
+        // user are validated free of double quotes.
+        StorageKind::Ftp {
+            host,
+            port,
+            user,
+            path,
+            tls,
+            ..
+        } => Ok(format!(
+            "rclone::ftp,host=\"{host}\",port={port},user=\"{user}\",tls={},explicit_tls={},no_check_certificate=false:{}/{}",
+            *tls == FtpTls::Implicit,
+            *tls == FtpTls::Explicit,
+            path.trim_end_matches('/'),
+            repo
+        )),
     }
 }
 
@@ -260,7 +291,84 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
             }
             Ok(Vec::new())
         }
+        StorageKind::Ftp {
+            ftp_password_env,
+            tls,
+            ..
+        } => {
+            if *tls == FtpTls::None {
+                warn!("{}", config::PLAINTEXT_FTP_WARNING);
+            }
+            let password = resolve_env(ftp_password_env)?;
+            Ok(vec![
+                // The user's rclone.conf never shapes this remote.
+                (String::from("RCLONE_CONFIG"), String::new()),
+                (String::from("RCLONE_FTP_PASS"), rclone_obscure(&password)?),
+                // The one global switch that disables certificate checks
+                // even through the connection string (probed) — pinned off.
+                (
+                    String::from("RCLONE_NO_CHECK_CERTIFICATE"),
+                    String::from("false"),
+                ),
+            ])
+        }
     }
+}
+
+/// The rclone binary for ftp storage: `VAULTLINE_RCLONE_BIN` overrides,
+/// else `rclone` on PATH.
+fn rclone_bin() -> Result<PathBuf> {
+    crate::database::locate_tool("VAULTLINE_RCLONE_BIN", "rclone")
+}
+
+/// rclone accepts passwords only in its obscured form. The value goes in
+/// on stdin, never argv; the obscured form is reversible, so it is
+/// handled as a secret too (only ever placed in the child environment).
+fn rclone_obscure(password: &str) -> Result<String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let bin = rclone_bin()?;
+    let mut child = Command::new(&bin)
+        .args(["obscure", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                VaultlineError::new(
+                    ErrorKind::Operational,
+                    format!(
+                        "rclone not found (looked for {}): ftp storage needs rclone — install it or point VAULTLINE_RCLONE_BIN at the binary",
+                        bin.display()
+                    ),
+                )
+            } else {
+                VaultlineError::with_source(ErrorKind::Operational, "cannot start rclone", e)
+            }
+        })?;
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(password.as_bytes())
+        .map_err(|e| {
+            VaultlineError::with_source(ErrorKind::Operational, "cannot write to rclone", e)
+        })?;
+    let output = child.wait_with_output().map_err(|e| {
+        VaultlineError::with_source(ErrorKind::Operational, "rclone obscure failed", e)
+    })?;
+    let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || obscured.is_empty() {
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "rclone obscure failed (exit {:?}) — check the rclone installation",
+                output.status.code()
+            ),
+        ));
+    }
+    Ok(obscured)
 }
 
 /// The extra restic arguments for an sftp target whose `key_file` /
@@ -278,32 +386,68 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
 /// whose value carries a path must be quoted WHOLE ('Key=v'), while
 /// `-i '<path>'` is correct as two tokens (the path is its own
 /// argument). Validation rejects quote and newline characters in the
-/// paths, so whole-token quoting is unambiguous. Returns None when
-/// neither field is declared (the agent / ~/.ssh/config path,
-/// unchanged).
-pub fn restic_sftp_opts(app: &Application) -> Option<Vec<String>> {
-    let StorageKind::Sftp {
-        key_file,
-        known_hosts,
-        ..
-    } = &app.storage.kind
-    else {
-        return None;
-    };
-    if key_file.is_none() && known_hosts.is_none() {
-        return None;
+/// paths, so whole-token quoting is unambiguous.
+///
+/// ADR-011 additions: a declared `known_hosts` is authoritative
+/// (`StrictHostKeyChecking=yes` — an unknown or changed key fails
+/// whatever `~/.ssh/config` says), and every sftp target gets a connect
+/// timeout plus keepalives, so a silent peer fails in about a minute
+/// instead of holding the locks. Without `key_file`/`known_hosts` the
+/// agent / `~/.ssh/config` path is otherwise unchanged (no BatchMode: an
+/// interactive run may still prompt for a key passphrase).
+///
+/// For ftp storage the option names the rclone binary restic's rclone
+/// backend starts. Local and s3 need no options.
+pub fn restic_storage_opts(app: &Application) -> Result<Vec<String>> {
+    match &app.storage.kind {
+        StorageKind::Sftp {
+            key_file,
+            known_hosts,
+            ..
+        } => {
+            let mut tokens = Vec::new();
+            if key_file.is_some() || known_hosts.is_some() {
+                tokens.push("-o BatchMode=yes".to_string());
+            }
+            if let Some(key) = key_file {
+                tokens.push(format!("-i '{key}'"));
+            }
+            if let Some(hosts) = known_hosts {
+                tokens.push(format!("-o 'UserKnownHostsFile={hosts}'"));
+                tokens.push("-o StrictHostKeyChecking=yes".to_string());
+            }
+            tokens.extend(
+                [
+                    "-o ConnectTimeout=30",
+                    "-o ServerAliveInterval=15",
+                    "-o ServerAliveCountMax=4",
+                ]
+                .map(String::from),
+            );
+            Ok(vec![
+                "-o".to_string(),
+                format!("sftp.args={}", tokens.join(" ")),
+            ])
+        }
+        StorageKind::Ftp { .. } => Ok(vec!["-o".to_string(), rclone_program_opt(&rclone_bin()?)?]),
+        StorageKind::Local { .. } | StorageKind::S3Compatible { .. } => Ok(Vec::new()),
     }
-    let mut tokens = vec!["-o BatchMode=yes".to_string()];
-    if let Some(key) = key_file {
-        tokens.push(format!("-i '{key}'"));
+}
+
+/// restic shell-splits `rclone.program` like `sftp.args`: an unquoted
+/// Windows path loses its backslashes (`C:\x\rclone.exe` runs `C:`), so
+/// the value is single-quoted and a path holding `'` is refused.
+fn rclone_program_opt(bin: &Path) -> Result<String> {
+    let bin = bin.display().to_string();
+    if bin.contains('\'') {
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "the rclone path {bin} contains a single quote, which restic cannot be given — move rclone or point VAULTLINE_RCLONE_BIN elsewhere"
+            ),
+        ));
     }
-    if let Some(hosts) = known_hosts {
-        tokens.push(format!("-o 'UserKnownHostsFile={hosts}'"));
-    }
-    Some(vec![
-        "-o".to_string(),
-        format!("sftp.args={}", tokens.join(" ")),
-    ])
+    Ok(format!("rclone.program='{bin}'"))
 }
 
 fn resolve_env(name: &str) -> Result<String> {
@@ -624,7 +768,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let password = resolve_password(&app)?;
     let repo = repo_url(&app)?;
     let extra_envs = storage_envs(&app)?;
-    let sftp_opts = restic_sftp_opts(&app).unwrap_or_default();
+    let storage_opts = restic_storage_opts(&app)?;
 
     // Capture plan: walk the declared sources, stage what needs staging,
     // and record the manifest exactly.
@@ -802,7 +946,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     }
 
     let started = Instant::now();
-    restic.init_if_needed(&repo, &password, &extra_envs, &sftp_opts)?;
+    restic.init_if_needed(&repo, &password, &extra_envs, &storage_opts)?;
     let path_refs: Vec<&Path> = backup_paths.iter().map(|p| p.as_path()).collect();
     let summary = restic.backup(
         &repo,
@@ -810,7 +954,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         &path_refs,
         &excludes,
         &extra_envs,
-        &sftp_opts,
+        &storage_opts,
     )?;
     let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -819,7 +963,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let mut engine_verified = false;
     let mut highest_level = VerificationLevel::L1;
     if app.verification.level >= VerificationLevel::L2 {
-        match restic.check(&repo, &password, &extra_envs, &sftp_opts) {
+        match restic.check(&repo, &password, &extra_envs, &storage_opts) {
             Ok(()) => {
                 engine_verified = true;
                 highest_level = VerificationLevel::L2;
@@ -1027,8 +1171,13 @@ mod tests {
         );
     }
 
+    /// The tail every sftp target carries since ADR-011: a connect timeout
+    /// and keepalives (a silent peer fails in ~1 minute).
+    const SFTP_TIMEOUTS: &str =
+        "-o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
+
     #[test]
-    fn sftp_opts_are_none_without_declared_key_paths() {
+    fn sftp_agent_path_gets_timeouts_only() {
         let app = app_with(StorageTarget {
             kind: StorageKind::Sftp {
                 host: "backup.example.com".to_string(),
@@ -1041,7 +1190,13 @@ mod tests {
             repository: None,
             password_env: "PW".to_string(),
         });
-        assert!(restic_sftp_opts(&app).is_none(), "no fields → no opts");
+        // No BatchMode, key, or known-hosts override: the agent /
+        // ~/.ssh/config path is otherwise unchanged (an interactive run may
+        // still prompt for a key passphrase).
+        assert_eq!(
+            restic_storage_opts(&app).expect("opts"),
+            vec!["-o".to_string(), format!("sftp.args={SFTP_TIMEOUTS}")]
+        );
     }
 
     #[test]
@@ -1059,17 +1214,19 @@ mod tests {
             password_env: "PW".to_string(),
         });
         assert_eq!(
-            restic_sftp_opts(&app).expect("opts"),
+            restic_storage_opts(&app).expect("opts"),
             // The single restic argv pair: the tokens extend the native
             // ssh invocation restic builds. The tokenizer's quotes are
             // separators, not concatenators (the shim-probed subtlety),
             // so the option carrying the path is quoted WHOLE; the key
             // path is its own token after -i. No shell executes
-            // anywhere; BatchMode turns prompts into clean failures.
+            // anywhere; BatchMode turns prompts into clean failures; a
+            // declared known_hosts is authoritative (ADR-011).
             vec![
                 "-o".to_string(),
-                "sftp.args=-o BatchMode=yes -i '/home/me/key' -o 'UserKnownHostsFile=/home/me/known hosts'"
-                    .to_string(),
+                format!(
+                    "sftp.args=-o BatchMode=yes -i '/home/me/key' -o 'UserKnownHostsFile=/home/me/known hosts' -o StrictHostKeyChecking=yes {SFTP_TIMEOUTS}"
+                ),
             ]
         );
     }
@@ -1088,11 +1245,13 @@ mod tests {
             repository: None,
             password_env: "PW".to_string(),
         });
+        // key_file alone: no StrictHostKeyChecking override — the user's
+        // ssh configuration still governs host keys.
         assert_eq!(
-            restic_sftp_opts(&app).expect("opts"),
+            restic_storage_opts(&app).expect("opts"),
             vec![
                 "-o".to_string(),
-                "sftp.args=-o BatchMode=yes -i '/home/me/key'".to_string()
+                format!("sftp.args=-o BatchMode=yes -i '/home/me/key' {SFTP_TIMEOUTS}")
             ]
         );
         let app = app_with(StorageTarget {
@@ -1108,13 +1267,95 @@ mod tests {
             password_env: "PW".to_string(),
         });
         assert_eq!(
-            restic_sftp_opts(&app).expect("opts"),
+            restic_storage_opts(&app).expect("opts"),
             vec![
                 "-o".to_string(),
-                "sftp.args=-o BatchMode=yes -o 'UserKnownHostsFile=/home/me/known_hosts'"
-                    .to_string()
+                format!(
+                    "sftp.args=-o BatchMode=yes -o 'UserKnownHostsFile=/home/me/known_hosts' -o StrictHostKeyChecking=yes {SFTP_TIMEOUTS}"
+                )
             ]
         );
+    }
+
+    fn ftp_app(tls: FtpTls) -> Application {
+        app_with(StorageTarget {
+            kind: StorageKind::Ftp {
+                host: "ftp.example.com".to_string(),
+                port: 21,
+                user: "user@host,x".to_string(),
+                ftp_password_env: "FTP_PW".to_string(),
+                path: "/backups/".to_string(),
+                tls,
+            },
+            repository: Some("repo-a".to_string()),
+            password_env: "PW".to_string(),
+        })
+    }
+
+    /// The ftp repository is an on-the-fly rclone remote with every
+    /// non-secret setting in the connection string (ADR-011: it outranks
+    /// stray RCLONE_FTP_* variables); certificate checks are pinned on;
+    /// the password is never part of it.
+    #[test]
+    fn ftp_repo_url_pins_every_setting_in_the_connection_string() {
+        assert_eq!(
+            repo_url(&ftp_app(FtpTls::Explicit)).expect("url"),
+            "rclone::ftp,host=\"ftp.example.com\",port=21,user=\"user@host,x\",tls=false,explicit_tls=true,no_check_certificate=false:/backups/repo-a"
+        );
+        assert_eq!(
+            repo_url(&ftp_app(FtpTls::Implicit)).expect("url"),
+            "rclone::ftp,host=\"ftp.example.com\",port=21,user=\"user@host,x\",tls=true,explicit_tls=false,no_check_certificate=false:/backups/repo-a"
+        );
+        assert_eq!(
+            repo_url(&ftp_app(FtpTls::None)).expect("url"),
+            "rclone::ftp,host=\"ftp.example.com\",port=21,user=\"user@host,x\",tls=false,explicit_tls=false,no_check_certificate=false:/backups/repo-a"
+        );
+    }
+
+    /// A missing FTP password variable is a named configuration error that
+    /// names the VARIABLE, never a value.
+    #[test]
+    fn ftp_missing_password_variable_is_named() {
+        let mut app = ftp_app(FtpTls::Explicit);
+        if let StorageKind::Ftp {
+            ftp_password_env, ..
+        } = &mut app.storage.kind
+        {
+            *ftp_password_env = "VAULTLINE_TEST_SURELY_UNSET_FTP_PW".to_string();
+        }
+        let err = storage_envs(&app).expect_err("unset variable");
+        assert_eq!(err.exit_code(), 2);
+        assert!(
+            err.to_string()
+                .contains("VAULTLINE_TEST_SURELY_UNSET_FTP_PW"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rclone_program_is_quoted_so_windows_paths_survive_restic_splitting() {
+        assert_eq!(
+            rclone_program_opt(Path::new(r"C:\Program Files\rclone\rclone.exe")).expect("opt"),
+            r"rclone.program='C:\Program Files\rclone\rclone.exe'"
+        );
+        assert_eq!(
+            rclone_program_opt(Path::new("rclone")).expect("opt"),
+            "rclone.program='rclone'"
+        );
+        let err = rclone_program_opt(Path::new("/opt/it's/rclone")).expect_err("quote refused");
+        assert!(err.to_string().contains("single quote"), "{err}");
+    }
+
+    #[test]
+    fn local_and_s3_need_no_restic_options() {
+        let app = app_with(StorageTarget {
+            kind: StorageKind::Local {
+                path: "/var/backups".to_string(),
+            },
+            repository: None,
+            password_env: "PW".to_string(),
+        });
+        assert!(restic_storage_opts(&app).expect("opts").is_empty());
     }
 
     #[test]

@@ -78,7 +78,7 @@ application:
 
   # --- storage (ADR-004) -------------------------------------------------
   storage:
-    kind: local                  # local | s3 | sftp
+    kind: local                  # local | s3 | sftp | ftp
     path: /var/backups/thornwa   # local only
     password_env: RESTIC_PASSWORD_THORNWA   # never a literal
     # repository: thornwa        # defaults to the application name
@@ -91,12 +91,38 @@ application:
   # sftp fields: host, port, user, path (remote directory),
   #              key_file (optional), known_hosts (optional)
   #   key_file:     the private key for authentication (instead of the
-  #                 agent / ~/.ssh/config)
+  #                 agent / ~/.ssh/config). Must be unencrypted; for a
+  #                 passphrase-protected key, load it into ssh-agent and
+  #                 omit key_file
   #   known_hosts:  the known-hosts file restic verifies the server key
-  #                 against (replaces the user's ~/.ssh/known_hosts)
+  #                 against (replaces the user's ~/.ssh/known_hosts). When
+  #                 declared it is AUTHORITATIVE: an unknown or changed
+  #                 host key always fails (StrictHostKeyChecking=yes, which
+  #                 overrides ~/.ssh/config), and the file is never
+  #                 appended to
   #   Both are passed to the native ssh client through restic's own argv
   #   pipeline (no shell anywhere); paths must not contain quote or
   #   newline characters, and must exist as files at backup time.
+  #   Every sftp target also gets ConnectTimeout=30 and keepalives
+  #   (ServerAliveInterval=15, ServerAliveCountMax=4): an unresponsive
+  #   server fails within about a minute.
+  #   Password authentication is not supported (use a key — ADR-011).
+  # ftp fields:  host, port, user, ftp_password_env, path, tls (ADR-011)
+  #   kind: ftp
+  #   host: ftp.example.com
+  #   port: 21                     # usually 21; 990 for implicit FTPS
+  #   user: backup
+  #   ftp_password_env: FTP_PASSWORD_THORNWA   # the FTP login password (env var)
+  #   path: backups                # remote directory holding repositories
+  #                                # (relative to the login directory, or
+  #                                # absolute with a leading /)
+  #   tls: explicit                # REQUIRED: explicit | implicit | none
+  #   tls:  explicit = FTPS via AUTH TLS; implicit = FTPS on a TLS-only
+  #         port; none = PLAINTEXT — the FTP password and all traffic are
+  #         unencrypted (warns at validate and on every run). The server
+  #         certificate is always verified; there is no option to skip it.
+  #   Needs the rclone binary (PATH or VAULTLINE_RCLONE_BIN). Passive
+  #   mode only. key_file/known_hosts are rejected on ftp (SSH-only).
 
   # --- retention ---------------------------------------------------------
   retention:
@@ -143,6 +169,11 @@ appears in the file:
   `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` for restic.
 - `storage.region` (s3, optional) — the variable whose value is exported
   as `AWS_DEFAULT_REGION`.
+- `storage.ftp_password_env` (ftp) — the FTP login password. Vaultline
+  converts it to rclone's obscured form through `rclone obscure -` on
+  stdin (never argv) and hands it to rclone as `RCLONE_FTP_PASS` on the
+  child process only. The obscured form is reversible encoding, not
+  protection; it is never logged.
 - `databases[].url_env` (server databases) — the connection string.
 
 Validation forbids literal credentials (`must name the environment
@@ -189,9 +220,16 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
 - storage: `password_env` required for every kind; per-kind required
   fields (local: `path`; s3: `endpoint`, `bucket`, `access_key_env`,
   `secret_key_env`; sftp: `host`, `user`, `path` (the remote repository
-  directory), `port` 1–65535); sftp `key_file`/`known_hosts` must not
-  contain quote or newline characters (restic's sftp.args tokenizer
-  cannot represent them)
+  directory), `port` 1–65535; ftp: `host`, `user`, `path`,
+  `ftp_password_env`, `port` 1–65535, and `tls` — no default); sftp
+  `key_file`/`known_hosts` must not contain quote or newline characters
+  (restic's sftp.args tokenizer cannot represent them); sftp and ftp
+  `host` must be a plain host name or address (no leading `-`, whitespace,
+  control characters, `@`, `/`, or quotes — a leading `-` would reach
+  ssh as an option); ftp `user`/`path` reject double quotes and control
+  characters; `key_file`/`known_hosts` are rejected on ftp and
+  `tls`/`ftp_password_env` on every other kind (a field that would do
+  nothing is never silently ignored)
 - volumes: `capture = "pause-first"` requires `container` (and rejects
   it otherwise); `capture = "sidecar"` alone accepts `image` (rejected
   otherwise; the default is `alpine`)
@@ -218,7 +256,8 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
 - the configuration file may not exceed 10 MiB (the hardening limit)
 - every restore-step reference resolves to a declared source / database /
   volume name
-- warnings (non-blocking): relative source paths (they resolve on the
+- warnings (non-blocking): ftp with `tls: none` (plaintext — also logged
+  on every run); relative source paths (they resolve on the
   target host, not locally); a schedule the cron engine accepts but
   OnCalendar cannot express (`vaultline timer generate` will refuse it —
   `vaultline schedule run` still works)

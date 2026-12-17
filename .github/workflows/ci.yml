@@ -7,8 +7,9 @@
 # container-gated integration suites (PostgreSQL/MySQL/MariaDB round trips,
 # MinIO, the sidecar/pause-first volume proofs, the SFTP and named-volume
 # proofs) run on the ubuntu job where Docker, the database clients, and the
-# OpenSSH client are present; suites skip gracefully when a requirement is
-# absent (docs/testing.md).
+# OpenSSH client are present. The FTP/FTPS/SFTP loopback suite
+# (tests/remote_storage.rs) needs rclone, so it also runs only on the ubuntu
+# job. Suites skip gracefully when a requirement is absent (docs/testing.md).
 #
 # Trigger map: pushes to master and v* tags run the full gates; pull requests
 # run the same gates pre-merge.
@@ -51,6 +52,16 @@ jobs:
       - name: Install test tools (ubuntu)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y restic sqlite3 postgresql-client mysql-client openssh-client
+      # rclone for the FTP/FTPS/SFTP loopback suite (tests/remote_storage.rs,
+      # ADR-011): a pinned, checksum-verified release, because the distro
+      # package is much older than the version the suite was proven against.
+      - name: Install rclone (ubuntu, pinned)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSLo rclone.deb https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.deb
+          echo "4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108  rclone.deb" | sha256sum -c -
+          sudo dpkg -i rclone.deb
+          rm rclone.deb
       # The named-volume direct-capture proof needs the runner user to
       # traverse the docker-data directory (the daemon answers on its
       # socket; the filesystem is root-only by default — the first
