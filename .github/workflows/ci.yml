@@ -50,7 +50,7 @@ jobs:
       # (docs/testing.md).
       - name: Install test tools (ubuntu)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y restic sqlite3 postgresql-client mysql-client openssh-client
+        run: sudo apt-get update && sudo apt-get install -y restic sqlite3 postgresql-client mysql-client openssh-client vsftpd netcat-openbsd
       # rclone for the FTP/FTPS/SFTP loopback suite (tests/remote_storage.rs,
       # ADR-011): a pinned, checksum-verified release, because the distro
       # package is much older than the version the suite was proven against.
@@ -68,6 +68,11 @@ jobs:
       # EXECUTE here; the proof's reachability gate still skips
       # honestly wherever traversal genuinely cannot work (Docker
       # Desktop VMs).
+      # Real FTPS servers (vsftpd, explicit + implicit TLS, encrypted data
+      # channel enforced) for the FTPS round trip in tests/remote_storage.rs.
+      - name: Start FTPS servers (ubuntu)
+        if: runner.os == 'Linux'
+        run: sh scripts/ci-ftps-servers.sh "$RUNNER_TEMP/vsftpd"
       - name: Grant docker-data traversal (named-volume proof)
         if: runner.os == 'Linux'
         run: sudo chmod o+rx /var/lib/docker /var/lib/docker/volumes || true
@@ -83,6 +88,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           VAULTLINE_TEST_REQUIRE: '1'
+          VAULTLINE_TEST_VSFTPD_DIR: ${{ runner.temp }}/vsftpd
         run: cargo test --workspace -- --include-ignored
       # Windows: integration suites skip where a tool is absent; the Docker
       # suites are reported as ignored, never as passed.

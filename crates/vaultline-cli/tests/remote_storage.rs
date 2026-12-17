@@ -890,30 +890,50 @@ fn ftps_untrusted_certificate_is_refused() {
     }
 }
 
-/// With the certificate trusted (SSL_CERT_FILE — honored by Go's TLS stack
-/// on Unix; Windows reads the system store only), FTPS works end to end.
+/// FTPS end to end, explicit and implicit, against vsftpd: a real server
+/// that refuses plaintext logins and plaintext data connections, so success
+/// proves the data channel was encrypted. CI's ubuntu job starts it
+/// (scripts/ci-ftps-servers.sh) and points VAULTLINE_TEST_VSFTPD_DIR at the
+/// directory holding its certificate, trusted here through SSL_CERT_FILE
+/// (honored by Go's TLS stack on Unix; Windows reads the system store only).
+/// rclone's `serve ftp` cannot stand in: it answers PBSZ with 550.
 #[cfg(unix)]
 #[test]
-fn ftps_trusted_certificate_round_trip() {
+fn ftps_round_trip_against_vsftpd() {
     let Some((_, rclone)) = gate() else { return };
-    if !openssl_available() {
-        skip("the openssl CLI mints the test certificate");
+    let Some(fixture) = std::env::var_os("VAULTLINE_TEST_VSFTPD_DIR") else {
+        skip("no vsftpd FTPS fixture (VAULTLINE_TEST_VSFTPD_DIR; scripts/ci-ftps-servers.sh)");
         return;
+    };
+    let cert = Path::new(&fixture).join("cert.pem");
+    let trust = [("SSL_CERT_FILE", cert.to_str().expect("utf8"))];
+    for (tls, port) in [("explicit", 2121), ("implicit", 2990)] {
+        let storage = ftp_storage(port, tls).replace("path: backups", &format!("path: {tls}"));
+        let app = App::new(&storage, 2);
+
+        let backup = app.run(&["backup", "run"], &trust);
+        assert!(backup.success, "{tls}: {}", backup.text);
+        assert!(
+            backup.text.contains("verification L2"),
+            "{tls}: {}",
+            backup.text
+        );
+        assert!(
+            !backup.text.contains("plaintext FTP"),
+            "{tls}: FTPS must not warn"
+        );
+        backup.assert_no_secrets(&rclone);
+        assert_eq!(app.recorded(), 1, "{tls}");
+
+        let restore = app.run(&["restore", "latest"], &trust);
+        assert!(restore.success, "{tls}: {}", restore.text);
+        restore.assert_no_secrets(&rclone);
+        assert_eq!(
+            std::fs::read_to_string(app.restored().join("uploads/hello.txt")).expect("restored"),
+            "hello over the wire",
+            "{tls}"
+        );
     }
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (server, cert) = ftps_server(&rclone, dir.path());
-    let app = App::new(&ftp_storage(server.port, "implicit"), 2);
-    let outcome = app.run(
-        &["backup", "run"],
-        &[("SSL_CERT_FILE", cert.to_str().expect("utf8"))],
-    );
-    assert!(outcome.success, "{}", outcome.text);
-    assert!(
-        !outcome.text.contains("plaintext FTP"),
-        "FTPS must not warn"
-    );
-    outcome.assert_no_secrets(&rclone);
-    assert_eq!(app.recorded(), 1);
 }
 
 // ---------------------------------------------------------------------------

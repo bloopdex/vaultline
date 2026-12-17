@@ -45,6 +45,13 @@ FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
   rclone servers, including failure, interruption and secret-leak
   cases), plus new config, template, CLI and lock tests. CI installs a
   pinned, checksum-verified rclone on the ubuntu job.
+- **FTPS is proven against a real server.** The ubuntu job starts vsftpd
+  with explicit and implicit TLS. Both refuse plaintext logins and
+  plaintext data connections, and a backup and restore must succeed
+  through each. The first Linux run showed that rclone's own `serve ftp`
+  cannot be the FTPS server: it answers `PBSZ 0` with 550, so no TLS
+  client gets past login. That loopback test is replaced; the
+  untrusted-certificate test stays on it, since it fails earlier.
 - **Security updates (RustSec advisories published since 2.0.0).**
   - Shipped binary: serde_json 1.0.151 → 1.0.157 (RUSTSEC-2026-0649,
     -0650, -0659), and the noyalib config parser 0.0.43 → 0.0.53
