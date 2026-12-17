@@ -134,7 +134,7 @@ defining end-to-end test.
 - `vaultline version` — the versioned surfaces (binary, state schema,
   engine) in human and machine forms
 - storage backends: local (fully integration-tested), S3-compatible
-  (proven against MinIO), SFTP (key-file/known-hosts wiring with
+  (proven against an S3 protocol server), SFTP (key-file/known-hosts wiring with
   enforced host-key verification and connection timeouts, or
   agent/ssh-config auth), and FTP/FTPS through restic's rclone backend
   (FTPS with certificate verification always on; plaintext only by an

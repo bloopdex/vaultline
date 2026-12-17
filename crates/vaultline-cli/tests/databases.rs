@@ -1,7 +1,10 @@
 //! Database capture integration tests: SQLite (runs wherever sqlite3 is
 //! available), PostgreSQL (container-gated: needs Docker + a pg_dump shim),
-//! MinIO S3 (container-gated: needs Docker). Each test skips with a note
+//! and Docker volume capture (container-gated). Each test skips with a note
 //! when its requirements are absent — docs/testing.md documents the gating.
+
+mod support;
+use support::skip;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -162,11 +165,11 @@ fn append_database(config: &Path, block: &str) {
 #[test]
 fn sqlite_database_is_dumped_verified_and_restorable() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     }
     if sqlite3_bin().is_none() {
-        eprintln!("skipping: sqlite3 not available (VAULTLINE_SQLITE3 or PATH)");
+        skip("sqlite3 not available (VAULTLINE_SQLITE3 or PATH)");
         return;
     }
     let fixture = Fixture::new();
@@ -289,13 +292,14 @@ application:
 /// PostgreSQL, a pg_dump shim that forwards into a container, and the
 /// full capture → record → verify cycle. Requires Docker.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn postgresql_database_is_dumped_and_recorded() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: Docker engine not running (container-gated test)");
+        skip("Docker engine not running (container-gated test)");
         return;
     }
     use testcontainers::runners::SyncRunner as _;
@@ -408,87 +412,15 @@ fn postgresql_database_is_dumped_and_recorded() {
     assert_eq!(&dump_bytes[..5], b"PGDMP", "not a custom-format dump");
 }
 
-/// MinIO S3-compatible end-to-end (container-gated): the s3 URL builder
-/// and credential forwarding run a real backup into a MinIO bucket.
-/// Requires Docker.
-#[test]
-fn s3_compatible_storage_backs_up_into_minio() {
-    if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
-        return;
-    }
-    if docker_available().is_none() {
-        eprintln!("skipping: Docker engine not running (container-gated test)");
-        return;
-    }
-    use testcontainers::GenericImage;
-    use testcontainers::core::{ImageExt, IntoContainerPort, WaitFor};
-    use testcontainers::runners::SyncRunner as _;
-
-    // quay.io, not Docker Hub: the minio namespace on Docker Hub began
-    // denying anonymous pulls on 2026-09-14 ("pull access denied") while
-    // quay.io/minio/minio — MinIO's canonical mirror — pulls freely.
-    // Pinned: "latest" silently drifts.
-    let minio = GenericImage::new("quay.io/minio/minio", "RELEASE.2025-09-07T16-13-09Z")
-        .with_exposed_port(9000.tcp())
-        .with_wait_for(WaitFor::seconds(10))
-        .with_env_var("MINIO_ROOT_USER", "minioadmin")
-        .with_env_var("MINIO_ROOT_PASSWORD", "minioadmin")
-        .with_cmd(["server", "/data"]);
-    let node = minio.start().expect("start minio");
-    let port = node.get_host_port_ipv4(9000).expect("mapped port");
-
-    let fixture = Fixture::new();
-    // Replace the local storage block with an s3 target.
-    let contents = std::fs::read_to_string(&fixture.config)
-        .expect("config")
-        .replace(
-            "    kind: local\n",
-            &format!(
-                "    kind: s3\n    endpoint: \"http://localhost:{port}\"\n    bucket: backups\n    access_key_env: MINIO_KEY\n    secret_key_env: MINIO_SECRET\n"
-            ),
-        );
-    std::fs::write(&fixture.config, contents).expect("config");
-
-    vaultline()
-        .args(["backup", "run", "--config"])
-        .arg(&fixture.config)
-        .env("VAULTLINE_TEST_PASSWORD", "test-password")
-        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
-        .env("MINIO_KEY", "minioadmin")
-        .env("MINIO_SECRET", "minioadmin")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("backup complete"));
-
-    // The repository lives in the bucket: verify through restic itself
-    // with the same credentials.
-    let bin = restic_bin().expect("restic present");
-    let repo = format!("s3:http://localhost:{port}/backups/thornwa");
-    let ls = Command::new(bin)
-        .arg("-r")
-        .arg(&repo)
-        .arg("ls")
-        .arg("latest")
-        .env("RESTIC_PASSWORD", "test-password")
-        .env("AWS_ACCESS_KEY_ID", "minioadmin")
-        .env("AWS_SECRET_ACCESS_KEY", "minioadmin")
-        .output()
-        .expect("restic runs");
-    assert!(
-        ls.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&ls.stderr)
-    );
-    assert!(String::from_utf8_lossy(&ls.stdout).contains("hello.txt"));
-}
+// The S3-compatible end-to-end test lives in tests/remote_storage.rs
+// (`rclone serve s3`): MinIO's public images were withdrawn.
 
 /// A database whose connection environment variable is missing fails fast
 /// with the variable named — before restic ever runs.
 #[test]
 fn missing_database_url_env_fails_fast() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     let fixture = Fixture::new();
@@ -520,7 +452,7 @@ fn missing_database_url_env_fails_fast() {
 #[test]
 fn direct_volume_host_path_is_captured() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     let fixture = Fixture::new();
@@ -578,9 +510,10 @@ fn direct_volume_host_path_is_captured() {
 /// mountpoint is visible.
 #[cfg(unix)]
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn named_docker_volume_direct_capture() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     let fixture = Fixture::new();
@@ -609,9 +542,9 @@ fn named_docker_volume_direct_capture() {
         .expect("docker volume inspect");
     let mountpoint = String::from_utf8_lossy(&inspect.stdout).trim().to_string();
     if !Path::new(&mountpoint).exists() {
-        eprintln!(
-            "skipping: the docker-reported mountpoint {mountpoint} is not reachable from the test process (the docker-data directory is not traversable here — Docker Desktop VMs and standard CI runners); the sidecar and pause-first proofs carry the capture round trip on such hosts"
-        );
+        skip(&format!(
+            "the docker-reported mountpoint {mountpoint} is not reachable from the test process (the docker-data directory is not traversable here — Docker Desktop VMs and standard CI runners); the sidecar and pause-first proofs carry the capture round trip on such hosts"
+        ));
         let _ = Command::new("docker")
             .args(["volume", "rm", &volume_name])
             .output();
@@ -682,13 +615,14 @@ fn named_docker_volume_direct_capture() {
 /// volume makes the disaster round (wipe → restore → data intact)
 /// runnable on Desktop VMs and native Linux alike.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn sidecar_capture_copies_the_volume_into_the_snapshot() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: docker not available");
+        skip("docker not available");
         return;
     }
     let fixture = Fixture::new();
@@ -775,13 +709,14 @@ fn sidecar_capture_copies_the_volume_into_the_snapshot() {
 /// is paused around a direct capture and — the CRITICAL property — is
 /// unpaused again afterwards, verified by the engine's own state.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn pause_first_capture_pauses_and_unpauses_the_writer() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: docker not available");
+        skip("docker not available");
         return;
     }
     let fixture = Fixture::new();
@@ -878,13 +813,14 @@ fn pause_first_capture_pauses_and_unpauses_the_writer() {
 /// the pause, the container is still unpaused (a backup error must
 /// never leave a production container paused).
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn pause_guard_unpauses_even_when_the_capture_fails() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: docker not available");
+        skip("docker not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1019,13 +955,14 @@ application:
 /// note instead of failing on the un-pausable container (evidence from
 /// the engine's state, never stderr-message matching).
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn pause_first_proceeds_when_the_writer_is_stopped() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: docker not available");
+        skip("docker not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1124,13 +1061,14 @@ application:
 /// → wipe the volume → restore → the content is back in the volume
 /// (verified through a read-only container, not the host filesystem).
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn docker_volume_restores_through_the_reverse_sidecar() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     if docker_available().is_none() {
-        eprintln!("skipping: docker not available");
+        skip("docker not available");
         return;
     }
     let fixture = Fixture::new();

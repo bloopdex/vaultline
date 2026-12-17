@@ -11,6 +11,9 @@
 //! Every failure test asserts the same two things beyond the error itself:
 //! no snapshot is recorded, and no secret appears in the output.
 
+mod support;
+use support::skip;
+
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -69,8 +72,8 @@ fn gate() -> Option<(PathBuf, PathBuf)> {
     match (restic_bin(), rclone_bin()) {
         (Some(restic), Some(rclone)) => Some((restic, rclone)),
         _ => {
-            eprintln!(
-                "skipping: restic and rclone are required (VAULTLINE_RESTIC_BIN / VAULTLINE_RCLONE_BIN or PATH)"
+            skip(
+                "restic and rclone are required (VAULTLINE_RESTIC_BIN / VAULTLINE_RCLONE_BIN or PATH)",
             );
             None
         }
@@ -380,6 +383,76 @@ fn spawn_in_own_group(command: &mut Command, log: &Path) -> Child {
         .stderr(std::fs::File::create(log).expect("log file"))
         .spawn()
         .expect("vaultline spawns")
+}
+
+// ---------------------------------------------------------------------------
+// S3-compatible
+// ---------------------------------------------------------------------------
+
+const S3_KEY: &str = "vaultline-s3-key";
+const S3_SECRET: &str = "s3-Secret-UNIQUE-5519";
+
+/// The s3 URL builder and credential forwarding, end to end, against
+/// `rclone serve s3`. This replaced a MinIO container: MinIO's public
+/// images were withdrawn from Docker Hub and then quay.io (401 on
+/// 2026-12-17), so the old test could no longer start its server.
+#[test]
+fn s3_compatible_storage_backs_up_into_a_bucket() {
+    let Some((restic, rclone)) = gate() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("s3-root");
+    let auth = vec!["--auth-key".to_string(), format!("{S3_KEY},{S3_SECRET}")];
+    let server = Server::start(&rclone, "s3", &root, free_port(), &auth);
+    let app = App::new(
+        &format!(
+            "    kind: s3\n    endpoint: \"http://127.0.0.1:{}\"\n    bucket: backups\n    access_key_env: VAULTLINE_TEST_S3_KEY\n    secret_key_env: VAULTLINE_TEST_S3_SECRET",
+            server.port
+        ),
+        2,
+    );
+    let credentials = [
+        ("VAULTLINE_TEST_S3_KEY", S3_KEY),
+        ("VAULTLINE_TEST_S3_SECRET", S3_SECRET),
+    ];
+
+    let backup = app.run(&["backup", "run"], &credentials);
+    assert!(backup.success, "{}", backup.text);
+    assert!(backup.text.contains("verification L2"), "{}", backup.text);
+    assert!(
+        !backup.text.contains(S3_SECRET),
+        "S3 secret leaked:\n{}",
+        backup.text
+    );
+    assert_eq!(app.recorded(), 1);
+
+    // The repository lives in the bucket: restic itself lists it through
+    // the S3 protocol with the same credentials.
+    let ls = Command::new(&restic)
+        .arg("-r")
+        .arg(format!(
+            "s3:http://127.0.0.1:{}/backups/thornwa",
+            server.port
+        ))
+        .args(["ls", "latest"])
+        .env("RESTIC_PASSWORD", REPO_PASSWORD)
+        .env("AWS_ACCESS_KEY_ID", S3_KEY)
+        .env("AWS_SECRET_ACCESS_KEY", S3_SECRET)
+        .output()
+        .expect("restic runs");
+    assert!(
+        ls.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ls.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ls.stdout).contains("hello.txt"));
+    assert!(
+        files_under(&root.join("backups/thornwa"))
+            .iter()
+            .any(|p| p.ends_with("config")),
+        "the repository is on the server's disk"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +863,7 @@ fn ftps_server(rclone: &Path, dir: &Path) -> (Server, PathBuf) {
 fn ftps_untrusted_certificate_is_refused() {
     let Some((_, rclone)) = gate() else { return };
     if !openssl_available() {
-        eprintln!("skipping: the openssl CLI mints the test certificate");
+        skip("the openssl CLI mints the test certificate");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -824,7 +897,7 @@ fn ftps_untrusted_certificate_is_refused() {
 fn ftps_trusted_certificate_round_trip() {
     let Some((_, rclone)) = gate() else { return };
     if !openssl_available() {
-        eprintln!("skipping: the openssl CLI mints the test certificate");
+        skip("the openssl CLI mints the test certificate");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -927,7 +1000,7 @@ fn diagnosed(text: &str, specific: &str) -> bool {
 fn sftp_gate() -> Option<(PathBuf, PathBuf)> {
     let tools = gate()?;
     if !ssh_available() {
-        eprintln!("skipping: the OpenSSH client is required for sftp");
+        skip("the OpenSSH client is required for sftp");
         return None;
     }
     Some(tools)

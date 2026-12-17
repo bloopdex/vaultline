@@ -14,8 +14,11 @@ python scripts/check-workflows.py
 git diff --check
 ```
 
-The container harness (`cargo test --test containers -- --ignored`)
-requires a running Docker engine and is not part of the pre-push gates.
+The Docker-gated tests, including the container harness, are
+`#[ignore]`d and not part of the pre-push gates. Run them with
+`cargo test --workspace -- --include-ignored` when Docker is up. CI's
+ubuntu job runs them with `VAULTLINE_TEST_REQUIRE=1`, which fails any
+test that would skip (docs/testing.md).
 
 ## Dependency policy
 

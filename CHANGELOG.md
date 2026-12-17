@@ -45,6 +45,31 @@ FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
   rclone servers, including failure, interruption and secret-leak
   cases), plus new config, template, CLI and lock tests. CI installs a
   pinned, checksum-verified rclone on the ubuntu job.
+- **Security updates (RustSec advisories published since 2.0.0).**
+  - Shipped binary: serde_json 1.0.151 → 1.0.157 (RUSTSEC-2026-0649,
+    -0650, -0659), and the noyalib config parser 0.0.43 → 0.0.53
+    (RUSTSEC-2026-0333). Vaultline was not exposed to the noyalib issue:
+    its parser configuration takes the budgeted path. A new test pins
+    that on both versions.
+  - Test-only (testcontainers): rustls 0.23.49, rustls-webpki 0.103.17,
+    url 2.5.9.
+  - `chrono` is flagged "unmaintained" (RUSTSEC-2026-0543) with no fix
+    and no known vulnerability. It is ignored by that one ID in
+    `deny.toml`, with a revisit trigger; replacing it also means replacing
+    the `cron` parser. Every vulnerability advisory stays denied.
+  - cargo vet records the updated versions as exemptions (delta audits
+    queued), not as audits.
+- **Skipped tests no longer count as passed in CI.** The 12 Docker-gated
+  tests are `#[ignore]`d, so without Docker they show as ignored. Every
+  "skipping" note goes through one helper, and with
+  `VAULTLINE_TEST_REQUIRE=1` a skip fails the test. The ubuntu job sets
+  that and passes `--include-ignored`, so on Linux every gated test must
+  execute. Locally this immediately exposed one hidden skip: the symlink
+  defense test had never run on Windows without admin rights.
+- **The S3 end-to-end test runs against `rclone serve s3`.** MinIO's
+  public images were withdrawn: Docker Hub returns 404 and quay.io
+  returns 401, which broke the old container test (on `master` too). The
+  test no longer needs Docker.
 - Internal: `restic_sftp_opts` is renamed to `restic_storage_opts`.
   `doctor` checks each dump tool once, even when MySQL and MariaDB share
   one.

@@ -2,14 +2,13 @@
 #   build-test: the code gates (fmt / clippy / test) on ubuntu + windows
 #   verify:     the supply-chain gates (cargo vet / cargo deny) + workflow
 #               self-validation, ubuntu only
-# The container-harness test (tests/containers.rs) is #[ignore]d and never
-# runs here — it is the harness's own existence proof, run manually. The
-# container-gated integration suites (PostgreSQL/MySQL/MariaDB round trips,
-# MinIO, the sidecar/pause-first volume proofs, the SFTP and named-volume
-# proofs) run on the ubuntu job where Docker, the database clients, and the
-# OpenSSH client are present. The FTP/FTPS/SFTP loopback suite
-# (tests/remote_storage.rs) needs rclone, so it also runs only on the ubuntu
-# job. Suites skip gracefully when a requirement is absent (docs/testing.md).
+# The Docker-gated tests (the container harness, PostgreSQL/MySQL/MariaDB
+# round trips, the sidecar/pause-first volume proofs, the SFTP and
+# named-volume proofs) are #[ignore]d by default and run on the ubuntu job
+# with --include-ignored, where Docker, the database clients, the OpenSSH
+# client and rclone are present. On ubuntu VAULTLINE_TEST_REQUIRE=1 makes
+# any skip fail the job; on windows suites skip where a tool is absent
+# (docs/testing.md).
 #
 # Trigger map: pushes to master and v* tags run the full gates; pull requests
 # run the same gates pre-merge.
@@ -76,7 +75,19 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy (warnings denied)
         run: cargo clippy --all-targets -- -D warnings
-      - name: Tests
+      # Linux has every requirement (tools above, Docker on the runner), so
+      # here nothing may skip: the Docker suites are #[ignore]d by default
+      # and included explicitly, and VAULTLINE_TEST_REQUIRE turns any skip
+      # into a failure (a skipped test otherwise reports as passed).
+      - name: Tests (ubuntu — every gated test must execute)
+        if: runner.os == 'Linux'
+        env:
+          VAULTLINE_TEST_REQUIRE: '1'
+        run: cargo test --workspace -- --include-ignored
+      # Windows: integration suites skip where a tool is absent; the Docker
+      # suites are reported as ignored, never as passed.
+      - name: Tests (windows)
+        if: runner.os != 'Linux'
         run: cargo test --workspace
 
   verify:

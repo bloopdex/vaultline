@@ -2,6 +2,9 @@
 //! doctor, status, and the systemd timer generation — against the real
 //! restic binary. Gated on restic availability exactly like tests/backup.rs.
 
+mod support;
+use support::skip;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -126,7 +129,7 @@ impl Fixture {
 #[test]
 fn prune_dry_run_explains_and_changes_nothing() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -165,7 +168,7 @@ fn prune_dry_run_explains_and_changes_nothing() {
 #[test]
 fn prune_json_payload_carries_decisions() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -195,7 +198,7 @@ fn prune_json_payload_carries_decisions() {
 #[test]
 fn prune_apply_forgets_records_and_is_idempotent() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -259,7 +262,7 @@ fn prune_apply_forgets_records_and_is_idempotent() {
 #[test]
 fn schedule_run_executes_due_jobs_once() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -319,7 +322,7 @@ fn schedule_run_executes_due_jobs_once() {
 #[test]
 fn doctor_reports_health_and_failures() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -357,7 +360,7 @@ fn doctor_reports_health_and_failures() {
 #[test]
 fn doctor_reports_a_storage_setup_error_as_a_failed_check() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -393,7 +396,7 @@ fn doctor_reports_a_storage_setup_error_as_a_failed_check() {
 #[test]
 fn doctor_json_payload_is_structured() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -424,7 +427,7 @@ fn doctor_json_payload_is_structured() {
 #[test]
 fn status_summarizes_the_application() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -461,7 +464,7 @@ fn status_summarizes_the_application() {
 #[test]
 fn timer_generate_writes_unit_files() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -543,7 +546,7 @@ fn timer_install_refuses_off_linux() {
 #[test]
 fn stale_lock_is_refused_while_alive_and_reclaimed_when_dead() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -602,7 +605,7 @@ fn stale_lock_is_refused_while_alive_and_reclaimed_when_dead() {
 #[test]
 fn a_crashed_holder_with_a_recorded_start_time_is_reclaimed() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -618,7 +621,7 @@ fn a_crashed_holder_with_a_recorded_start_time_is_reclaimed() {
             .expect("holder")
     };
     let Some(started) = vaultline_cli::backup::process_started(holder.id()) else {
-        eprintln!("skipping: no start-time probe on this platform (pid-only locks)");
+        skip("no start-time probe on this platform (pid-only locks)");
         let _ = holder.kill();
         return;
     };
@@ -648,7 +651,7 @@ fn a_crashed_holder_with_a_recorded_start_time_is_reclaimed() {
 #[test]
 fn a_reused_pid_is_reclaimed_and_the_matching_holder_is_refused() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -712,7 +715,7 @@ fn a_reused_pid_is_reclaimed_and_the_matching_holder_is_refused() {
 #[test]
 fn vanished_source_aborts_the_backup() {
     let Some(mut cmd) = op_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();

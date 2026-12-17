@@ -3,6 +3,9 @@
 //! defense, the corrupt-repository honesty fixture, and the redaction
 //! failure path. Gated per test (restic, sqlite3, Docker).
 
+mod support;
+use support::skip;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -234,7 +237,7 @@ application:
 #[test]
 fn l6_rehearsal_verifies_checks_and_records() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = L6Fixture::new(true);
@@ -284,7 +287,7 @@ fn l6_rehearsal_verifies_checks_and_records() {
 #[test]
 fn l6_failing_check_fails_but_l5_is_recorded() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = L6Fixture::new(false);
@@ -310,7 +313,7 @@ fn l6_failing_check_fails_but_l5_is_recorded() {
 #[test]
 fn schedule_run_at_l6_rehearses() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = L6Fixture::new(true);
@@ -347,7 +350,7 @@ fn schedule_run_at_l6_rehearses() {
 #[test]
 fn prune_removes_forgotten_rehearsal_directories() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = L6Fixture::new(true);
@@ -413,7 +416,7 @@ fn prune_removes_forgotten_rehearsal_directories() {
 #[test]
 fn malicious_symlink_does_not_escape() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -430,9 +433,9 @@ fn malicious_symlink_does_not_escape() {
     #[cfg(windows)]
     let link_result = std::os::windows::fs::symlink_file(&secret, &link);
     if let Err(e) = link_result {
-        eprintln!(
-            "skipping: this host cannot create symlinks ({e}) — the defense is proven on the hosted job"
-        );
+        skip(&format!(
+            "this host cannot create symlinks ({e}) — the defense is proven on the hosted job"
+        ));
         return;
     }
 
@@ -505,7 +508,7 @@ application:
 #[test]
 fn corrupt_repository_records_l1_honestly() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -611,9 +614,10 @@ fn first_file_under(dir: &Path) -> Option<PathBuf> {
 /// prints the password NOWHERE (argv sanitized, env never logged, the
 /// engine's stderr does not echo credentials). Container-gated.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn failed_dump_never_prints_the_password() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     use testcontainers::runners::SyncRunner as _;

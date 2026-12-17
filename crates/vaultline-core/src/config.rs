@@ -2101,6 +2101,30 @@ application:
         assert_eq!(err.exit_code(), 2);
     }
 
+    /// The alias:anchor ratio budget applies to Vaultline's own parse path:
+    /// a few aliases of one big anchored list (well under the alias-count
+    /// cap above) are refused. RUSTSEC-2026-0333 says noyalib < 0.0.53
+    /// skipped this budget for default-shaped configurations. Vaultline's
+    /// configuration is not default-shaped (duplicate keys are errors), and
+    /// this test passed on 0.0.43 too. It guards against a change that would
+    /// move the parser onto the unprotected path. The document is
+    /// schema-valid, so no other error can mask the budget.
+    #[test]
+    fn alias_expansion_ratio_is_enforced_on_the_typed_path() {
+        let list: Vec<String> = (0..1000).map(|i| format!("\"/srv/{i}\"")).collect();
+        let mut doc = format!(
+            "application:\n  name: thornwa\n  sources:\n    files:\n      - name: f0\n        paths: &p [{}]\n",
+            list.join(", ")
+        );
+        for i in 1..40 {
+            doc.push_str(&format!("      - name: f{i}\n        paths: *p\n"));
+        }
+        doc.push_str("  storage:\n    kind: local\n    path: /var/backups\n    password_env: PW\n  retention:\n    keep_last: 2\n");
+        let err = parse_str(&doc).expect_err("the expansion budget must trip");
+        assert!(err.to_string().contains("alias"), "{err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
     /// The YAML 1.2 core schema resolution is pinned (probe (a)): the
     /// legacy 1.1 bool words stay strings, so `name: no` is a valid
     /// application name — but an unquoted `true`/`false` is a boolean and

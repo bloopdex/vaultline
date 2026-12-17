@@ -3,6 +3,9 @@
 //! path, else `restic` on PATH — otherwise each test skips with a note
 //! (docs/testing.md documents the gating).
 
+mod support;
+use support::skip;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -104,7 +107,7 @@ impl Fixture {
 #[test]
 fn backup_run_records_a_verified_snapshot() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -168,7 +171,7 @@ fn backup_run_records_a_verified_snapshot() {
 #[test]
 fn backup_run_json_output_contains_the_snapshot() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -192,7 +195,7 @@ fn backup_run_json_output_contains_the_snapshot() {
 #[test]
 fn missing_password_env_fails_fast_with_exit_2() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -211,7 +214,7 @@ fn missing_password_env_fails_fast_with_exit_2() {
 #[test]
 fn wrong_password_maps_restic_exit_11() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -258,7 +261,7 @@ fn missing_restic_binary_fails_clearly() {
 #[test]
 fn concurrent_backup_is_refused_by_the_lock() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -304,7 +307,7 @@ fn concurrent_backup_is_refused_by_the_lock() {
 #[test]
 fn git_mirror_source_is_captured() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
@@ -364,7 +367,7 @@ fn git_mirror_source_is_captured() {
 #[test]
 fn quiesce_rule_runs_before_capture() {
     let Some(mut cmd) = backup_cmd() else {
-        eprintln!("skipping: restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
     };
     let fixture = Fixture::new();
