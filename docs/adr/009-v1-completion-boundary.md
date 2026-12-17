@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-09-08
+- Amended: 2026-12-17 by ADR-011 (the *FTP/FTPS* "by design" item is
+  superseded: a concrete requirement appeared, and FTP/FTPS is now a
+  compatibility backend; SFTP stays the recommended remote)
 
 ## Context
 

@@ -10,10 +10,11 @@ lives in the project graph; the repository is the durable home).
 | [001](001-rust-implementation-language.md) | Implementation language: Rust (ADR-V0-1) | accepted |
 | [002](002-engine-strategy-restic-orchestration.md) | Backup engine strategy: orchestrate restic via its `--json` contract (ADR-V0-2) | accepted |
 | [003](003-application-recovery-model.md) | The Application Recovery Model and verification levels L1–L6 (ADR-V0-3) | accepted |
-| [004](004-storage-abstraction.md) | Storage abstraction: WHAT vs WHERE, backend order (ADR-V0-4) | accepted |
+| [004](004-storage-abstraction.md) | Storage abstraction: WHAT vs WHERE, backend order (ADR-V0-4) | accepted (FTP exclusion superseded by 011) |
 | [005](005-operations-scheduling.md) | Operations & scheduling: cron execution, explainable retention, prune safety, systemd timers (ADR-V0-5) | accepted |
 | [006](006-l6-rehearsal-and-app-checks.md) | L6 rehearsal automation, executable app checks, and the hardening layer (ADR-V0-6) | accepted |
 | [007](007-reliability-and-performance.md) | Reliability & performance: stale-lock recovery, vanished-source defense, rehearsal isolation, the benchmark baseline (ADR-V0-7) | accepted |
 | [008](008-release-and-ecosystem.md) | Release & ecosystem: sidecar and pause-first volume capture, recorded capture paths, the cross-platform path map, the release machinery, the deferred signal edges (ADR-V0-8) | accepted |
-| [009](009-v1-completion-boundary.md) | The 1.0 completion boundary: the remaining-items classification, the two finalization fixes, the raw-recovery path, the fuzzing decision, the 1.0 acceptance criteria (ADR-V0-9) | accepted |
-| [010](010-yaml-configuration-and-templates.md) | YAML configuration format (noyalib, strict parsing, breaking with no migration), template-driven `init` for the implemented backends (FTP/GCS/Azure not selectable) | accepted |
+| [009](009-v1-completion-boundary.md) | The 1.0 completion boundary: the remaining-items classification, the two finalization fixes, the raw-recovery path, the fuzzing decision, the 1.0 acceptance criteria (ADR-V0-9) | accepted (FTP item superseded by 011) |
+| [010](010-yaml-configuration-and-templates.md) | YAML configuration format (noyalib, strict parsing, breaking with no migration), template-driven `init` for the implemented backends (GCS/Azure not selectable; its FTP exclusion is superseded by ADR-011) | accepted (amended by 011) |
+| [011](011-ftp-storage-and-sftp-hardening.md) | FTP/FTPS storage through restic's rclone backend (explicit `tls` choice, plaintext warned, isolated from rclone config/env), SFTP hardening (host validation, strict host keys, connection timeouts) | accepted |

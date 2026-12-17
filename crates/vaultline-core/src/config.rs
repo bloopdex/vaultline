@@ -18,7 +18,7 @@ use serde::Deserialize;
 use crate::error::{ErrorKind, Result, ValidationError, VaultlineError, Warning};
 use crate::model::{
     Application, CaptureSemantics, ConfigRef, ConsistencyStrategy, Database, DatabaseConnection,
-    DatabaseType, DumpFormat, FileSource, GitCapture, GitSource, Quiesce, RestoreProcedure,
+    DatabaseType, DumpFormat, FileSource, FtpTls, GitCapture, GitSource, Quiesce, RestoreProcedure,
     RestoreStep, RetentionPolicy, Source, SourceKind, StorageKind, StorageTarget,
     VerificationLevel, VerificationPolicy, Volume,
 };
@@ -204,6 +204,10 @@ pub struct WireStorage {
     #[serde(default)]
     pub known_hosts: Option<String>,
     #[serde(default)]
+    pub ftp_password_env: Option<String>,
+    #[serde(default)]
+    pub tls: Option<WireFtpTls>,
+    #[serde(default)]
     pub repository: Option<String>,
     pub password_env: String,
 }
@@ -214,6 +218,15 @@ pub enum WireStorageKind {
     Local,
     S3,
     Sftp,
+    Ftp,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireFtpTls {
+    Explicit,
+    Implicit,
+    None,
 }
 
 #[derive(Debug, Deserialize)]
@@ -563,6 +576,7 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                     "sftp storage requires host",
                 ));
             }
+            check_remote_host(app.storage.host.as_deref(), &mut errors);
             if app.storage.user.as_deref().unwrap_or("").is_empty() {
                 errors.push(ValidationError::new(
                     "application.storage.user",
@@ -602,6 +616,74 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                         "must not contain quote or newline characters (restic's sftp.args tokenizer cannot represent them)",
                     ));
                 }
+            }
+        }
+        WireStorageKind::Ftp => {
+            let s = &app.storage;
+            for (field, value) in [
+                ("host", &s.host),
+                ("user", &s.user),
+                ("path", &s.path),
+                ("ftp_password_env", &s.ftp_password_env),
+            ] {
+                if value.as_deref().unwrap_or("").is_empty() {
+                    errors.push(ValidationError::new(
+                        format!("application.storage.{field}"),
+                        format!("ftp storage requires {field}"),
+                    ));
+                }
+            }
+            check_remote_host(s.host.as_deref(), &mut errors);
+            // user and path travel quoted inside rclone's connection string
+            // (ADR-011): a double quote cannot be represented there, and a
+            // CR/LF would reach the FTP control connection.
+            for (field, value) in [("user", &s.user), ("path", &s.path)] {
+                if value
+                    .as_deref()
+                    .is_some_and(|v| v.contains('"') || v.chars().any(char::is_control))
+                {
+                    errors.push(ValidationError::new(
+                        format!("application.storage.{field}"),
+                        "must not contain double quotes or control characters",
+                    ));
+                }
+            }
+            if matches!(s.port, None | Some(0)) {
+                errors.push(ValidationError::new(
+                    "application.storage.port",
+                    "ftp storage requires a port between 1 and 65535 (usually 21; 990 for implicit FTPS)",
+                ));
+            }
+            match s.tls {
+                None => errors.push(ValidationError::new(
+                    "application.storage.tls",
+                    "ftp storage requires tls: explicit (FTPS, recommended), implicit (FTPS on a TLS-only port, usually 990), or none (plaintext: the FTP password and all traffic cross the network unencrypted)",
+                )),
+                Some(WireFtpTls::None) => warnings.push(Warning::new(PLAINTEXT_FTP_WARNING)),
+                Some(_) => {}
+            }
+            // SSH-only fields would silently do nothing here — a declared
+            // known_hosts must never look like protection it is not.
+            for (field, value) in [("key_file", &s.key_file), ("known_hosts", &s.known_hosts)] {
+                if value.is_some() {
+                    errors.push(ValidationError::new(
+                        format!("application.storage.{field}"),
+                        "is only meaningful with kind: sftp (FTPS verifies the server's TLS certificate against the system trust store)",
+                    ));
+                }
+            }
+        }
+    }
+    if !matches!(app.storage.kind, WireStorageKind::Ftp) {
+        for (field, present) in [
+            ("ftp_password_env", app.storage.ftp_password_env.is_some()),
+            ("tls", app.storage.tls.is_some()),
+        ] {
+            if present {
+                errors.push(ValidationError::new(
+                    format!("application.storage.{field}"),
+                    "is only meaningful with kind: ftp",
+                ));
             }
         }
     }
@@ -800,6 +882,30 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         application,
         errors,
         warnings,
+    }
+}
+
+/// The plaintext-FTP warning (ADR-011): reported by `validate` and logged by
+/// every command that reaches the repository.
+pub const PLAINTEXT_FTP_WARNING: &str = "application.storage.tls: none — plaintext FTP: the FTP login and password cross the network unencrypted, and anyone on the path can use them to delete or replace repository files (the contents stay restic-encrypted). Use tls: explicit (FTPS) or kind: sftp";
+
+/// A remote host (sftp/ftp) must be a plain host name or address. restic
+/// passes the sftp host to ssh as its first argument with no `--`, so a
+/// leading `-` would be read as an ssh option (`-oProxyCommand=…` runs a
+/// command — ADR-011, probed against restic 0.20.0).
+fn check_remote_host(host: Option<&str>, errors: &mut Vec<ValidationError>) {
+    let Some(host) = host.filter(|h| !h.is_empty()) else {
+        return;
+    };
+    if host.starts_with('-')
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '"' | '\''))
+    {
+        errors.push(ValidationError::new(
+            "application.storage.host",
+            "must be a host name or address: no leading '-', whitespace, control characters, '@', '/', or quotes",
+        ));
     }
 }
 
@@ -1018,6 +1124,18 @@ fn convert(
                 path: app.storage.path.clone().expect("validated"),
                 key_file: app.storage.key_file.clone(),
                 known_hosts: app.storage.known_hosts.clone(),
+            },
+            WireStorageKind::Ftp => StorageKind::Ftp {
+                host: app.storage.host.clone().expect("validated"),
+                port: app.storage.port.expect("validated"),
+                user: app.storage.user.clone().expect("validated"),
+                ftp_password_env: app.storage.ftp_password_env.clone().expect("validated"),
+                path: app.storage.path.clone().expect("validated"),
+                tls: match app.storage.tls.expect("validated") {
+                    WireFtpTls::Explicit => FtpTls::Explicit,
+                    WireFtpTls::Implicit => FtpTls::Implicit,
+                    WireFtpTls::None => FtpTls::None,
+                },
             },
         },
         repository: app.storage.repository.clone(),
@@ -1589,6 +1707,163 @@ application:
     }
 
     #[test]
+    fn sftp_host_cannot_smuggle_an_ssh_option() {
+        // Regression (ADR-011): restic hands the sftp host to ssh as its
+        // first argv entry with no `--`, so `-oProxyCommand=…` would run a
+        // command. Validation refuses it before any engine call.
+        const LOCAL: &str = "  storage:
+    kind: local
+    path: /var/backups/thornwa";
+        for host in [
+            "-oProxyCommand=touch /tmp/pwned",
+            "evil host",
+            "user@host",
+            "host/path",
+        ] {
+            let contents = VALID.replace(
+                LOCAL,
+                &format!(
+                    "  storage:\n    kind: sftp\n    host: \"{host}\"\n    port: 22\n    user: backup\n    path: /srv/backups"
+                ),
+            );
+            let outcome = validate(parse_str(&contents).expect("parse"));
+            assert!(
+                outcome
+                    .errors
+                    .iter()
+                    .any(|e| e.path == "application.storage.host"),
+                "{host}: {:?}",
+                outcome.errors
+            );
+        }
+        // Real host names and addresses (IPv6 included) still pass.
+        for host in ["backup.example.com", "10.0.0.5", "::1", "backup-01"] {
+            let contents = VALID.replace(
+                LOCAL,
+                &format!(
+                    "  storage:\n    kind: sftp\n    host: \"{host}\"\n    port: 22\n    user: backup\n    path: /srv/backups"
+                ),
+            );
+            let outcome = validate(parse_str(&contents).expect("parse"));
+            assert!(outcome.is_valid(), "{host}: {:?}", outcome.errors);
+        }
+    }
+
+    const FTP: &str = "  storage:
+    kind: ftp
+    host: ftp.example.com
+    port: 21
+    user: backup
+    ftp_password_env: FTP_PASSWORD_THORNWA
+    path: backups";
+
+    fn with_storage(storage: &str) -> ValidationOutcome {
+        let contents = VALID.replace(
+            "  storage:\n    kind: local\n    path: /var/backups/thornwa",
+            storage,
+        );
+        validate(parse_str(&contents).expect("parse"))
+    }
+
+    #[test]
+    fn ftp_with_ftps_validates_warning_free() {
+        for tls in ["explicit", "implicit"] {
+            let outcome = with_storage(&format!("{FTP}\n    tls: {tls}"));
+            assert!(outcome.is_valid(), "{tls}: {:?}", outcome.errors);
+            assert!(outcome.warnings.is_empty(), "{tls}: {:?}", outcome.warnings);
+            match outcome.application.expect("app").storage.kind {
+                StorageKind::Ftp { tls: parsed, .. } => assert_eq!(
+                    parsed,
+                    if tls == "explicit" {
+                        FtpTls::Explicit
+                    } else {
+                        FtpTls::Implicit
+                    }
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// No default: plaintext is never chosen silently (ADR-011).
+    #[test]
+    fn ftp_requires_an_explicit_tls_choice() {
+        let outcome = with_storage(FTP);
+        assert!(!outcome.is_valid());
+        let error = outcome
+            .errors
+            .iter()
+            .find(|e| e.path == "application.storage.tls")
+            .expect("tls error");
+        assert!(error.message.contains("plaintext"), "{error}");
+    }
+
+    /// Plaintext is allowed — as a deliberate choice that always warns.
+    #[test]
+    fn ftp_plaintext_is_valid_but_warns() {
+        let outcome = with_storage(&format!("{FTP}\n    tls: none"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(outcome.warnings[0].message.contains("unencrypted"));
+        assert!(outcome.warnings[0].message.contains("sftp"));
+    }
+
+    #[test]
+    fn ftp_reports_every_missing_field_and_bad_value() {
+        let outcome = with_storage(
+            "  storage:\n    kind: ftp\n    host: \"-x\"\n    user: \"a\\\"b\"\n    tls: explicit",
+        );
+        let paths: Vec<&str> = outcome.errors.iter().map(|e| e.path.as_str()).collect();
+        for expected in [
+            "application.storage.host",
+            "application.storage.user",
+            "application.storage.path",
+            "application.storage.port",
+            "application.storage.ftp_password_env",
+        ] {
+            assert!(
+                paths.contains(&expected),
+                "{expected} missing from {paths:?}"
+            );
+        }
+    }
+
+    /// SSH-only fields on ftp would silently do nothing — a declared
+    /// known_hosts must never look like protection it is not.
+    #[test]
+    fn ftp_rejects_ssh_only_fields() {
+        let outcome = with_storage(&format!(
+            "{FTP}\n    tls: explicit\n    known_hosts: /etc/ssh/ssh_known_hosts"
+        ));
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|e| e.path == "application.storage.known_hosts"
+                    && e.message.contains("only meaningful with kind: sftp")),
+            "{:?}",
+            outcome.errors
+        );
+    }
+
+    /// ftp-only fields on other kinds are refused, not ignored.
+    #[test]
+    fn ftp_fields_on_other_kinds_are_refused() {
+        let outcome = with_storage(
+            "  storage:\n    kind: sftp\n    host: h\n    port: 22\n    user: u\n    path: /p\n    tls: explicit",
+        );
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|e| e.path == "application.storage.tls"
+                    && e.message.contains("only meaningful with kind: ftp")),
+            "{:?}",
+            outcome.errors
+        );
+    }
+
+    #[test]
     fn sftp_requires_host_user_and_path() {
         let contents = VALID.replace(
             "  storage:\n    kind: local\n    path: /var/backups/thornwa\n",
@@ -1824,6 +2099,30 @@ application:
         let err = parse_str(&bomb).expect_err("alias bomb must trip a budget");
         assert!(err.to_string().contains("alias"), "{err}");
         assert_eq!(err.exit_code(), 2);
+    }
+
+    /// The alias:anchor ratio budget applies to Vaultline's own parse path:
+    /// a few aliases of one big anchored list (well under the alias-count
+    /// cap above) are refused. RUSTSEC-2026-0333 says noyalib < 0.0.53
+    /// skipped this budget for default-shaped configurations. Vaultline's
+    /// configuration is not default-shaped (duplicate keys are errors), and
+    /// this test passed on 0.0.43 too. It guards against a change that would
+    /// move the parser onto the unprotected path. The document is
+    /// schema-valid, so no other error can mask the budget.
+    #[test]
+    fn alias_expansion_ratio_is_enforced_on_the_typed_path() {
+        let list: Vec<String> = (0..1000).map(|i| format!("\"/srv/{i}\"")).collect();
+        let mut doc = format!(
+            "application:\n  name: thornwa\n  sources:\n    files:\n      - name: f0\n        paths: &p [{}]\n",
+            list.join(", ")
+        );
+        for i in 1..40 {
+            doc.push_str(&format!("      - name: f{i}\n        paths: *p\n"));
+        }
+        doc.push_str("  storage:\n    kind: local\n    path: /var/backups\n    password_env: PW\n  retention:\n    keep_last: 2\n");
+        let err = parse_str(&doc).expect_err("the expansion budget must trip");
+        assert!(err.to_string().contains("alias"), "{err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
     }
 
     /// The YAML 1.2 core schema resolution is pinned (probe (a)): the

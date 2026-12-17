@@ -1,6 +1,7 @@
 //! The configuration templates written by `vaultline init` — one per
 //! storage backend Vaultline actually implements (ADR-010: local, s3, sftp;
-//! FTP is excluded per ADR-004 and is NOT selectable). Every template must
+//! ADR-011 adds ftp, last in the prompt order — the least-recommended
+//! backend, generated with FTPS). Every template must
 //! always be a VALID configuration for any legal name — tests enforce that
 //! invariant per backend, and `init` re-validates the file it writes.
 
@@ -13,11 +14,19 @@ pub enum TemplateKind {
     S3,
     /// SSH file transfer to a server holding the repositories.
     Sftp,
+    /// An FTP server — generated with FTPS (explicit TLS); plaintext only
+    /// by editing `tls: none` (ADR-011).
+    Ftp,
 }
 
 impl TemplateKind {
     /// Every selectable template, in prompt order.
-    pub const ALL: [TemplateKind; 3] = [TemplateKind::Local, TemplateKind::S3, TemplateKind::Sftp];
+    pub const ALL: [TemplateKind; 4] = [
+        TemplateKind::Local,
+        TemplateKind::S3,
+        TemplateKind::Sftp,
+        TemplateKind::Ftp,
+    ];
 
     /// The stable kind name (the `kind = "..."` value and the prompt label).
     pub fn name(self) -> &'static str {
@@ -25,6 +34,7 @@ impl TemplateKind {
             TemplateKind::Local => "local",
             TemplateKind::S3 => "s3",
             TemplateKind::Sftp => "sftp",
+            TemplateKind::Ftp => "ftp",
         }
     }
 
@@ -34,6 +44,7 @@ impl TemplateKind {
             "local" => Some(TemplateKind::Local),
             "s3" => Some(TemplateKind::S3),
             "sftp" => Some(TemplateKind::Sftp),
+            "ftp" => Some(TemplateKind::Ftp),
             _ => None,
         }
     }
@@ -53,7 +64,7 @@ const HEADER: &str = r#"# vaultline.yml — one Application Recovery Definition.
 # vaultline).
 #
 # Check it anytime with: vaultline validate
-# Regenerate with:       vaultline init --template <local|s3|sftp>
+# Regenerate with:       vaultline init --template <local|s3|sftp|ftp>
 "#;
 
 /// The shared body up to the storage block: the application identity, one
@@ -188,10 +199,11 @@ const S3: &str = r#"
 /// SSH (SFTP — the encrypted file-transfer protocol, NOT plaintext FTP).
 const SFTP: &str = r#"
   # WHERE the snapshot repository lives (ADR-V0-4). A server reached over
-  # SFTP (SSH file transfer — encrypted; NOT plaintext FTP, which Vaultline
-  # deliberately does not support, see docs/vps.md). `key_file` wires
-  # non-interactive key authentication and `known_hosts` verifies the
-  # server key — both optional but recommended; see docs/config.md.
+  # SFTP (SSH file transfer — encrypted; not to be confused with FTP or
+  # FTPS, see docs/vps.md). `key_file` wires non-interactive key
+  # authentication and `known_hosts` verifies the server key (an unknown
+  # or changed key always fails) — both optional but recommended; see
+  # docs/config.md.
   storage:
     kind: sftp
     host: backup.example.com        # CHANGE: the SSH server
@@ -204,6 +216,35 @@ const SFTP: &str = r#"
     # repository: "{name}"          # repository name (default: the application name)
 "#;
 
+/// The ftp template (ADR-011): FTPS by default. Repository CONTENTS are
+/// always restic-encrypted; `tls` decides whether the login and the
+/// traffic are.
+const FTP: &str = r#"
+  # WHERE the snapshot repository lives (ADR-V0-4). An FTP server, reached
+  # through restic's rclone backend (needs the `rclone` binary on PATH, or
+  # VAULTLINE_RCLONE_BIN). Prefer kind: sftp when the server offers SSH.
+  #
+  # tls is REQUIRED:
+  #   explicit — FTPS via AUTH TLS (usually port 21) — recommended
+  #   implicit — FTPS on a TLS-only port (usually 990)
+  #   none     — PLAINTEXT FTP: the FTP password and all traffic cross the
+  #              network unencrypted; anyone on the path can capture the
+  #              login and delete or replace repository files. Vaultline
+  #              warns on every run.
+  # The server's TLS certificate is always verified (there is no option to
+  # skip it). Passive mode only.
+  storage:
+    kind: ftp
+    host: ftp.example.com           # CHANGE: the FTP server
+    port: 21
+    user: vaultline                 # CHANGE: the FTP user
+    ftp_password_env: FTP_PASSWORD_{NAME}
+    path: backups                   # CHANGE: the remote directory holding repositories
+    tls: explicit
+    password_env: RESTIC_PASSWORD_{NAME}
+    # repository: "{name}"          # repository name (default: the application name)
+"#;
+
 /// Render the template for a backend and an application name. The name must
 /// already have passed [`vaultline_core::config::validate_application_name`].
 pub fn render(kind: TemplateKind, name: &str) -> String {
@@ -211,6 +252,7 @@ pub fn render(kind: TemplateKind, name: &str) -> String {
         TemplateKind::Local => LOCAL,
         TemplateKind::S3 => S3,
         TemplateKind::Sftp => SFTP,
+        TemplateKind::Ftp => FTP,
     };
     let body = format!("{HEADER}{BODY}{template}{TAIL}");
     body.replace("{name}", name)
@@ -276,6 +318,30 @@ mod tests {
             vaultline_core::model::StorageKind::Sftp { .. } => {}
             other => panic!("sftp template produced {other:?}"),
         }
+    }
+
+    /// The ftp template validates warning-free and is generated with FTPS —
+    /// plaintext is never what `init` writes (ADR-011).
+    #[test]
+    fn rendered_ftp_template_validates_with_ftps() {
+        rendered_validates(TemplateKind::Ftp);
+        let contents = render(TemplateKind::Ftp, "thornwa");
+        let outcome = validate(parse_str(&contents).unwrap());
+        match outcome.application.unwrap().storage.kind {
+            vaultline_core::model::StorageKind::Ftp {
+                tls,
+                ftp_password_env,
+                ..
+            } => {
+                assert_eq!(tls, vaultline_core::model::FtpTls::Explicit);
+                assert_eq!(ftp_password_env, "FTP_PASSWORD_THORNWA");
+            }
+            other => panic!("ftp template produced {other:?}"),
+        }
+        assert!(
+            contents.contains("PLAINTEXT"),
+            "the plaintext caveat is spelled out"
+        );
     }
 
     /// Secrets appear only as `*_env` names — never as literal values.

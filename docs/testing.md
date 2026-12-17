@@ -7,35 +7,48 @@ Tests are part of implementation: a feature without tests is not done.
 | Layer | Where | What it pins |
 |---|---|---|
 | unit | `vaultline-core` (`#[cfg(test)]` modules) | the model's serialization contracts (application + snapshot JSON round-trips, RFC 3339 timestamps, level ordering); every validation rule (name rules, duplicates, dangling restore references, per-kind storage fields, retention sanity); the exit-code contract; state-file round-trips, version refusal, corrupt-state refusal, lock exclusivity |
-| unit | `vaultline-cli` (engine + backup + database modules) | the failure classifier against **all three** restic exit-code tables (the ADR-002 amendment), tolerant `--json` summary extraction (garbage tolerated, missing summary = failure), repository URL builders for all three storage kinds, the sftp key/known-hosts option builder (the ADR-002 part 3 wiring, quoting pinned), password-env diagnostics, connection-string parsing (URI + key=value) with sanitization that never leaks passwords into argv, the pgpass file format |
-| template | `vaultline-cli` (template tests) | every `init` template (local, s3, sftp) validates for any legal name, warning-free; templates carry env-var names only, never literal credentials; must-change values are marked |
+| unit | `vaultline-cli` (engine + backup + database modules) | the failure classifier against **all three** restic exit-code tables (the ADR-002 amendment), tolerant `--json` summary extraction (garbage tolerated, missing summary = failure), repository URL builders for all four storage kinds (the ftp connection string pins every setting — ADR-011), the storage option builder (sftp key/known-hosts with `StrictHostKeyChecking=yes`, the connection timeouts, quoting pinned; the ftp `rclone.program`), the transport-failure diagnoses (host key, authentication, FTP login, FTPS certificate, timeouts), password-env diagnostics, connection-string parsing (URI + key=value) with sanitization that never leaks passwords into argv, the pgpass file format |
+| template | `vaultline-cli` (template tests) | every `init` template (local, s3, sftp, ftp — the ftp one with FTPS) validates for any legal name, warning-free; templates carry env-var names only, never literal credentials; must-change values are marked |
 | integration | `vaultline-cli/tests/cli.rs` | the real binary against real files: `init` writes and refuses to overwrite, `validate` exit codes and output, `--json` payloads, `--version` |
 | engine integration | `vaultline-cli/tests/backup.rs` | the real binary + **the real restic binary**: end-to-end backup (init-if-needed, files + excludes, quiesce, git mirror, config-ref exclusion proven by repository listing), state recording, `backup list`, `--json` payload, wrong-password mapping, missing-restic diagnostics, lock refusal |
-| database integration | `vaultline-cli/tests/databases.rs` | **SQLite end-to-end without containers** (dump captured via the backup API, recorded metadata, restore-side `integrity_check` + row counts on the restored copy — the L5-lite proof); **PostgreSQL end-to-end** (testcontainers PostgreSQL + real pg_dump — on Windows through a container shim, on Unix from PATH; the dump is proven to be a valid `-Fc` archive by its PGDMP signature, which the CAPTURE itself also validates — a garbage dump exiting 0 fails the backup named); **MinIO S3 end-to-end** (testcontainers MinIO + restic's s3 backend listing the bucket); volume direct capture (host path); the **sidecar capture round trip** (real docker volume semantics: copy-out through the sidecar container, the recorded capture path, wipe → restore → bytes intact) and the **pause-first lifecycle** (the writer is paused and unpaused again — verified by the engine’s state; the guard unpauses even when the capture fails; a stopped writer proceeds with a note) |
+| database integration | `vaultline-cli/tests/databases.rs` | **SQLite end-to-end without containers** (dump captured via the backup API, recorded metadata, restore-side `integrity_check` + row counts on the restored copy — the L5-lite proof); **PostgreSQL end-to-end** (testcontainers PostgreSQL + real pg_dump — on Windows through a container shim, on Unix from PATH; the dump is proven to be a valid `-Fc` archive by its PGDMP signature, which the CAPTURE itself also validates — a garbage dump exiting 0 fails the backup named); volume direct capture (host path); the **sidecar capture round trip** (real docker volume semantics: copy-out through the sidecar container, the recorded capture path, wipe → restore → bytes intact) and the **pause-first lifecycle** (the writer is paused and unpaused again — verified by the engine’s state; the guard unpauses even when the capture fails; a stopped writer proceeds with a note) |
 | restore & verification integration | `vaultline-cli/tests/restore.rs` | the sandbox-then-promote executor (files promoted, nested content, `--dry-run` writes nothing), the no-overwrite contract, **the disaster end-to-end (backup → destroy → restore → data + database intact)**, the health-endpoint poll, verification L3 (engine cross-check; an engine-lost snapshot fails named), L4 (recursive content comparison, tamper → failure), L5 (SQLite rehearsal, durable state record), the **PostgreSQL pg_restore round trip** (dump → restore into a second database → row count), **restore `--verify` checks the RESTORED sqlite copy** (a corrupted live file does not fail it), the runtime invalid-restore-path messages, the concurrent-restore lock, snapshot selectors |
 | hardening integration | `vaultline-cli/tests/hardening.rs` | **the L6 rehearsal** (restores into the declared root with mirrored targets, runs the app checks — passing and failing — and records L6/L5 durably; `schedule run` at L6 rehearses), **the malicious-archive defense** (a symlink to an outside secret never leaks its content), **the corrupt-repository honesty fixture** (a truncated pack fails L2 and the next snapshot records L1), **the redaction failure test** (a failed dump with an embedded password prints the password nowhere), the **MySQL restore round trip** (dump → mysql client into a second database → rows verified, source untouched) |
 | reliability integration | `vaultline-cli/tests/operations.rs` + `tests/hardening.rs` | the **stale-lock lifecycle** (a live holder's lock refuses the run; once the holder dies the lock is reclaimed with a warning and the run proceeds — the crashed-run case), the **vanished-source defense** (a missing declared path aborts the backup naming it, no snapshot recorded), **rehearsal-directory pruning** (the forgotten snapshot's rehearsal dir is removed, the kept one remains), the **partial-restore guidance** (the no-overwrite error carries the stopped-part-way retry path), the **MariaDB restore round trip** (dump → client into a second database → rows verified), the **cross-platform restore** (a declared Unix target translates through the configuration’s path map, the dry-run plan shows the mapping, and a CLI `--path-map` entry overrides the configuration on a tie), and the platform-independent snapshot-path translation |
 | operations integration | `vaultline-cli/tests/operations.rs` | **prune** (dry-run changes nothing and explains every decision; `--apply` forgets, prunes, records, and re-runs idempotently; `--json` carries the plan), **schedule run** (due backup + verification execute once, bookkeeping recorded, second run finds nothing due), **doctor** (healthy all-ok; a broken restic override fails the check with exit 1; structured `--json`), **status** (summary + retention projection), **timer generate** (unit content incl. the translated OnCalendar, refusal without schedules, install refusal off Linux), **validate** (invalid crons and both-restricted day fields rejected) |
+| remote storage integration | `vaultline-cli/tests/remote_storage.rs` | **S3, FTP, FTPS and SFTP against loopback `rclone serve s3/ftp/sftp` servers** (no public servers, no Docker): an S3 backup into a bucket (credential forwarding, inline L2, restic lists it; replaced the MinIO container when MinIO withdrew its public images); an FTP round trip (backup → `check --read-data` → restore, bytes identical); a wrong FTP password is diagnosed and leaks no secret, in plain or obscured form; an unreachable server fails fast; a stalled server times out; a write-refusing server records nothing; stray `RCLONE_FTP_*` / `RCLONE_NO_CHECK_CERTIFICATE` variables cannot redirect the connection or disable verification; a killed upload never becomes a backup and the next run recovers; an untrusted FTPS certificate is refused; **FTPS end to end against vsftpd**, explicit and implicit TLS, with plaintext logins and data connections refused by the server (Unix; the server is started by `scripts/ci-ftps-servers.sh` in CI and found through `VAULTLINE_TEST_VSFTPD_DIR`. rclone's `serve ftp` cannot be the FTPS server: it answers `PBSZ` with 550); SFTP with a pinned host key round-trips; unknown and changed host keys are refused and `known_hosts` stays untouched; a rejected key is an authentication failure; SFTP write refusal and stalls fail within bounds. Skips with a note when restic or rclone is absent; the FTPS cases also need the openssl CLI and the SFTP cases the OpenSSH client |
 | container | `vaultline-cli/tests/containers.rs` | the harness itself: a PostgreSQL container comes up and accepts connections |
 
 ## The integration gates
 
-`tests/backup.rs` and `tests/databases.rs` skip with a note when a
-requirement is absent: restic (`VAULTLINE_RESTIC_BIN` or PATH), sqlite3
-(`VAULTLINE_SQLITE3` or PATH), pg_dump (`VAULTLINE_PGDUMP` or PATH), or a
-running Docker engine. CI installs restic, sqlite3, and postgresql-client
-on the ubuntu job (Docker is present on the runner, so the container-gated
-tests run hosted); the Windows job skips whatever is missing. Locally,
-point the overrides at your tools:
+The integration suites need real tools: restic (`VAULTLINE_RESTIC_BIN`
+or PATH), sqlite3 (`VAULTLINE_SQLITE3`), pg_dump (`VAULTLINE_PGDUMP`),
+rclone (`VAULTLINE_RCLONE_BIN`, for `tests/remote_storage.rs`), the
+OpenSSH client and the openssl CLI. Two rules keep the results honest:
+
+- **Docker-gated tests are `#[ignore]`d.** Without Docker they show as
+  *ignored*, never as passed. Run them with `--include-ignored`; when
+  they run, they need a Docker engine. The 12 tests (plus the container
+  harness) are listed by `cargo test --workspace -- --list --ignored`.
+- **A missing tool still skips with a note.** The harness counts that
+  test as passed, and shows the note only with `--nocapture`. Set
+  `VAULTLINE_TEST_REQUIRE=1` and every skip fails the test instead. The
+  ubuntu CI job sets it and passes `--include-ignored`, so on Linux every
+  gated test either executes or fails the job. The Windows job skips
+  whatever is missing.
+
+Locally, point the overrides at your tools:
 
 ```sh
 VAULTLINE_RESTIC_BIN=/path/to/restic cargo test --workspace
+# everything, failing instead of skipping (needs Docker and every tool):
+VAULTLINE_TEST_REQUIRE=1 cargo test --workspace -- --include-ignored
 ```
 
 ## The container harness
 
-`tests/containers.rs` uses testcontainers (PostgreSQL; the SFTP and
-MinIO consumers live in tests/storage.rs and tests/databases.rs). It is
+`tests/containers.rs` uses testcontainers (PostgreSQL; the SFTP
+consumer lives in tests/storage.rs). It is
 `#[ignore]`d by default because it needs a running Docker engine:
 
 ```sh
@@ -43,15 +56,16 @@ cargo test --test containers -- --ignored
 ```
 
 Recorded 2026-09-07: with the Docker engine stopped, the harness fails
-fast with a clear connection error — that is the designed behavior, and
-the test is skipped in CI by design.
+fast with a clear connection error — that is the designed behavior.
+Since the CI-honesty change, the ubuntu job runs it with the other
+ignored Docker tests.
 
 ## What is deliberately not tested yet
 
 - The systemd `install` path itself runs nowhere in CI — unit-content
   generation is fully tested; the install command's systemd interaction
   is thin (write + daemon-reload + enable) and Linux-privilege-gated.
-- The SFTP proof is docker-gated and runs everywhere Docker does —
+- The SFTP proof is docker-gated (run with `--include-ignored`) —
   it authenticates with a test-owned key file through the product's
   own `key_file`/`known_hosts` wiring (agent-free since 0.9.0: no
   ssh-agent, no mutation of the user's `~/.ssh/known_hosts`), so it

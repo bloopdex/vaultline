@@ -77,3 +77,121 @@ ADR-008 amendments). What remains:
   resolve it identically (the same-host case, and host-path volumes).
 - **What would remove it**: a fresh backup records the path; the
   fallback stays for the old records.
+
+## FTP: a permanent server-side refusal surfaces only after restic's retry window
+
+- **What is missing**: a fast failure when an FTP server refuses writes
+  for good (permissions, quota, a full disk).
+- **Why**: restic reaches FTP through rclone's `serve restic` bridge,
+  which reports the refusal as an HTTP 500 — a transient error to
+  restic, which retries it for its whole retry window. Measured
+  2026-12-17 (restic 0.20.0, rclone 1.76.1, a read-only server): the run
+  failed after **~14 minutes** (864 s). restic exposes no flag to
+  shorten that window. (sftp does not have this delay: restic's sftp
+  backend reports permission errors as permanent, and fails at once.)
+- **What happens instead**: the run fails after the window with
+  restic's error; nothing is recorded, and no snapshot exists on the
+  server (`ftp_write_refused_records_nothing` asserts that while the
+  engine is still retrying). Unreachable servers, rejected logins, and
+  untrusted certificates fail fast — those errors stop rclone itself.
+- **What would remove it**: restic classifying the rclone bridge's
+  errors as permanent, or a retry-window option in restic.
+
+## FTP: interrupted uploads leave partial files until a prune
+
+- **What is missing**: atomic publication of each uploaded file.
+- **Why**: rclone writes FTP uploads directly under their final names
+  (probed: a crash left a truncated pack under its content-hash name).
+- **What happens instead**: the partial file is never part of a backup.
+  restic references a pack only from an index written after the upload,
+  and writes the snapshot file last; Vaultline records a snapshot only
+  after restic exits 0 with a summary. The next run succeeds, and
+  `check --read-data` passes (`ftp_interrupted_upload_never_becomes_a_backup`).
+  The orphan occupies space until the next `vaultline backup prune --apply`
+  that forgets a snapshot (that run calls `restic prune`, which deletes
+  unreferenced files).
+- **What would remove it**: an upload-to-temp-then-rename mode in
+  rclone's restic bridge.
+
+## A crashed run leaves restic's repository lock (every backend)
+
+- **What is missing**: automatic removal of the engine's own stale lock.
+  Vaultline reclaims ITS state lock after a crash (ADR-007); restic's
+  lock inside the repository stays.
+- **Why**: restic's `check` and `prune` need an exclusive repository lock
+  and refuse while the dead run's lock exists. Running `restic unlock`
+  automatically would remove only locks restic itself deems stale, but
+  that is a behavior change left for an explicit decision (a roadmap
+  item, not made in the ADR-011 round).
+- **What happens instead**: backups keep working (they take a shared
+  lock). The inline L2 check fails and the snapshot is honestly recorded
+  at L1, with a warning, and `backup prune --apply` fails with the
+  "repository is locked" error — until the lock is removed:
+  `restic -r <repository> unlock` with the same environment (for
+  `kind: ftp`, the repository string is the one `vaultline` logs, with
+  `RCLONE_CONFIG=` and
+  `RCLONE_FTP_PASS=$(printf %s "$FTP_PASSWORD" | rclone obscure -)`
+  exported, plus `-o "rclone.program='<path to rclone>'"` if rclone is
+  not on PATH — the single quotes matter, because restic shell-splits
+  that value and an unquoted Windows path loses its backslashes).
+- **What would remove it**: a `vaultline` command (or a pre-step) that
+  runs `restic unlock`, which removes stale locks only.
+
+## FTP: passive mode only; FTPS trust comes from the system store
+
+- **What is missing**: active-mode FTP, and a per-configuration CA file
+  for FTPS.
+- **Why**: rclone's FTP backend has no active mode (it uses EPSV with
+  PASV fallback). Certificates are verified by Go's TLS stack: on Linux
+  `SSL_CERT_FILE` / the system store, on Windows the system store only.
+- **What happens instead**: active-only servers cannot be used. A
+  self-signed FTPS server must have its CA installed in the trust store.
+  Verification is never skipped.
+- **What would remove it**: upstream rclone support; a `ca_file` field
+  would need rclone support too.
+
+## SFTP: no password authentication; passphrase keys via ssh-agent
+
+- **What is missing**: SFTP password logins, and a passphrase for
+  `key_file`.
+- **Why**: restic drives the native ssh client non-interactively
+  (`BatchMode=yes` once `key_file`/`known_hosts` is declared); a
+  password would need `sshpass` or an `SSH_ASKPASS` helper (ADR-011).
+- **What happens instead**: key authentication — `key_file` with an
+  unencrypted key, or a passphrase-protected key loaded into
+  `ssh-agent` (omit `key_file`, or keep it and load the same identity).
+  The agent path is OpenSSH's own mechanism and is not exercised by
+  Vaultline's tests.
+- **What would remove it**: an askpass design, if a deployment can only
+  use passwords.
+
+## restic's progress and retry messages are invisible until it exits
+
+- **What is missing**: live visibility into a long or retrying engine
+  run.
+- **Why**: the engine adapter collects restic's output when the process
+  exits (`Command::output`), then classifies it.
+- **What happens instead**: the final error carries restic's last lines
+  and a diagnosis; during the run nothing is logged. Combined with the
+  FTP retry window above, a failing FTP run is silent for minutes.
+- **What would remove it**: streaming restic's stderr into Vaultline's
+  log as it arrives (a roadmap item).
+
+## PostgreSQL: pg_dump/pg_restore must match the server's major version
+
+- **What is missing**: tolerance for a client that is newer than the
+  server. Since PostgreSQL 17, pg_dump writes `SET transaction_timeout = 0`
+  into every archive. A server at version 16 or older rejects it, and
+  pg_restore then exits non-zero even when the rest of the restore
+  succeeded.
+- **Why**: Vaultline cannot tell a harmless pg_restore error from a real
+  one, so any non-zero exit fails the `restore_database` step. That is
+  the conservative choice for a recovery tool.
+- **What happens instead**: the restore reports `pg_restore failed for
+  database "<name>"` with pg_restore's own message (here,
+  `unrecognized configuration parameter "transaction_timeout"`). Content
+  restored by earlier steps stays, and Vaultline never overwrites.
+- **How to avoid it**: install the pg_dump/pg_restore matching the
+  server's major version, and point `VAULTLINE_PGDUMP` /
+  `VAULTLINE_PGRESTORE` at them. Observed on CI: client 18 against a
+  version 11 server fails this way.

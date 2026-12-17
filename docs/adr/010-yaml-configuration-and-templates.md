@@ -2,6 +2,11 @@
 
 *Status: accepted · recorded 2026-09-14*
 
+> **Amendment (2026-12-17, ADR-011):** "FTP remains excluded" is
+> superseded. `init` now offers a fourth template, `ftp`. It is listed
+> last and generated with `tls: explicit` (FTPS), and its comments
+> explain the plaintext caveat. The rest of this record stands.
+
 ## Context
 
 v1.0.0 shipped with a TOML configuration (`vaultline.toml`) and a single

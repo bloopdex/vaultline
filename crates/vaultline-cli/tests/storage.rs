@@ -10,6 +10,9 @@
 //! why the proof executes locally on Windows (the OpenSSH agent service
 //! is not involved) and on the hosted ubuntu job alike. Container-gated.
 
+mod support;
+use support::skip;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -41,9 +44,10 @@ fn ssh_tool(name: &str) -> PathBuf {
 }
 
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn sftp_storage_backs_up_over_ssh() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     use testcontainers::GenericImage;

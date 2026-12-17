@@ -8,6 +8,14 @@
 > (Local → S3-compatible → SFTP), and the FTP/FTPS exclusion all stand
 > unchanged.
 
+> **Amendment (2026-12-17, ADR-011):** the "concrete requirement" named
+> below appeared, so the FTP/FTPS exclusion is superseded. `kind: ftp`
+> now exists as a compatibility backend through restic's rclone backend.
+> The `tls` choice is required, and plaintext is accepted only with a
+> warning. The evidence recorded here still stands: plaintext by
+> default, partial uploads, weak metadata. That is why SFTP remains the
+> recommended remote and FTP is listed last.
+
 ## Context
 
 The recovery definition (ADR-003) declares *what* to back up. Where the

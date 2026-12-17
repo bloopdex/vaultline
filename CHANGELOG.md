@@ -1,5 +1,93 @@
 # Changelog
 
+## Unreleased
+
+FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
+(ADR-011).
+
+- **`kind: ftp` storage** goes through restic's rclone backend (rclone
+  is a runtime tool for ftp only, located through `VAULTLINE_RCLONE_BIN`
+  or PATH; no new crate). `tls: explicit | implicit | none` is
+  **required, with no default**. `none` (plaintext FTP) validates, but
+  `validate` warns, every command that connects to the repository logs a
+  warning, and doctor/status label it "PLAINTEXT — unencrypted". The
+  password comes from `ftp_password_env` and is passed to rclone obscured
+  through the child environment, never on argv. Every non-secret setting
+  is pinned in an on-the-fly connection string. `RCLONE_CONFIG` is
+  emptied and `RCLONE_NO_CHECK_CERTIFICATE` is forced to false, so
+  neither an `rclone.conf` nor stray `RCLONE_FTP_*` variables can
+  redirect the connection or turn off certificate verification (proven
+  by test). Passive mode only. `vaultline init --template ftp` generates
+  an FTPS definition. `doctor` checks for rclone when ftp storage is
+  configured.
+- **SFTP hardening.** `host` can no longer smuggle an ssh option:
+  restic passes it to ssh with no `--`, so a host starting with `-` is
+  rejected, along with whitespace, `@`, `/`, quotes and control
+  characters. A declared `known_hosts` file is authoritative
+  (`StrictHostKeyChecking=yes`, so unknown or changed keys are refused).
+  Every sftp target gets `ConnectTimeout=30`, `ServerAliveInterval=15`
+  and `ServerAliveCountMax=4`, so a silent server fails in about 30 s
+  instead of hanging.
+- **Clearer transport errors.** SFTP host-key and authentication
+  failures, an SFTP session that cannot start, an FTP login rejection,
+  FTPS certificate failures and FTP timeouts are named in the error,
+  ahead of restic's own message.
+- **Fix (reliability): a crashed run's state lock is reclaimed again.**
+  Locks that recorded a process start time treated a dead holder as
+  alive, so after a real crash every later run refused to start until
+  the lock file was deleted by hand. Liveness is now checked first. On
+  Linux this uses `/proc/<pid>`, which, unlike `kill -0`, also sees
+  other users' processes. A regression test covers it.
+- **Fix: `doctor` no longer aborts on a storage setup error** (an unset
+  FTP password variable, a missing rclone). It is reported as a failed
+  `storage` check, and the rest of the report is still printed.
+- **Tests:** `tests/remote_storage.rs` (FTP/FTPS/SFTP against loopback
+  rclone servers, including failure, interruption and secret-leak
+  cases), plus new config, template, CLI and lock tests. CI installs a
+  pinned, checksum-verified rclone on the ubuntu job.
+- **FTPS is proven against a real server.** The ubuntu job starts vsftpd
+  with explicit and implicit TLS. Both refuse plaintext logins and
+  plaintext data connections, and a backup and restore must succeed
+  through each. The first Linux run showed that rclone's own `serve ftp`
+  cannot be the FTPS server: it answers `PBSZ 0` with 550, so no TLS
+  client gets past login. That loopback test is replaced; the
+  untrusted-certificate test stays on it, since it fails earlier.
+- **Security updates (RustSec advisories published since 2.0.0).**
+  - Shipped binary: serde_json 1.0.151 → 1.0.157 (RUSTSEC-2026-0649,
+    -0650, -0659), and the noyalib config parser 0.0.43 → 0.0.53
+    (RUSTSEC-2026-0333). Vaultline was not exposed to the noyalib issue:
+    its parser configuration takes the budgeted path. A new test pins
+    that on both versions.
+  - Test-only (testcontainers): rustls 0.23.49, rustls-webpki 0.103.17,
+    url 2.5.9.
+  - `chrono` is flagged "unmaintained" (RUSTSEC-2026-0543) with no fix
+    and no known vulnerability. It is ignored by that one ID in
+    `deny.toml`, with a revisit trigger; replacing it also means replacing
+    the `cron` parser. Every vulnerability advisory stays denied.
+  - cargo vet records the updated versions as exemptions (delta audits
+    queued), not as audits.
+- **Skipped tests no longer count as passed in CI.** The 12 Docker-gated
+  tests are `#[ignore]`d, so without Docker they show as ignored. Every
+  "skipping" note goes through one helper, and with
+  `VAULTLINE_TEST_REQUIRE=1` a skip fails the test. The ubuntu job sets
+  that and passes `--include-ignored`, so on Linux every gated test must
+  execute. Locally this immediately exposed one hidden skip: the symlink
+  defense test had never run on Windows without admin rights.
+- **The PostgreSQL restore test uses a server that matches the client.**
+  The runner's client moved to 18, and pg_dump 17+ archives carry
+  `SET transaction_timeout = 0`, which the old default server image
+  (PostgreSQL 11, end-of-life) rejects. The test now picks the server
+  image from the client's major version. docs/limitations.md tells users
+  to match their pg_dump/pg_restore to the server; Vaultline still treats
+  any pg_restore error as a failed restore.
+- **The S3 end-to-end test runs against `rclone serve s3`.** MinIO's
+  public images were withdrawn: Docker Hub returns 404 and quay.io
+  returns 401, which broke the old container test (on `master` too). The
+  test no longer needs Docker.
+- Internal: `restic_sftp_opts` is renamed to `restic_storage_opts`.
+  `doctor` checks each dump tool once, even when MySQL and MariaDB share
+  one.
+
 ## 2.0.0 — 2026-09-14
 
 The configuration format becomes **YAML** and `vaultline init` becomes a

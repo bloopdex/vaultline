@@ -1,5 +1,5 @@
-//! The container test harness — the infrastructure the database, SFTP, and
-//! MinIO integration suites run on (docs/testing.md).
+//! The container test harness — the infrastructure the database and SFTP
+//! integration suites run on (docs/testing.md).
 //!
 //! These tests are `#[ignore]`d by default: they require a running Docker
 //! engine and pull images. Run them explicitly:

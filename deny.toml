@@ -2,7 +2,9 @@
 # in CI for every project).
 #
 # Policy:
-# - advisories: everything in the RustSec database is denied (no ignores).
+# - advisories: everything in the RustSec database is denied. The one
+#   exception is an "unmaintained" advisory with no fix (chrono, below);
+#   every vulnerability advisory stays denied, with no ignores.
 # - licenses: the allow list below is exactly the set in use across the tree
 #   (checked 2026-09-07 with `cargo deny list`); adding a dependency that
 #   introduces a new license is a deliberate act that must update this list.
@@ -16,7 +18,14 @@ targets = []
 all-features = false
 
 [advisories]
-ignore = []
+ignore = [
+    # chrono is unmaintained (no known vulnerability, no fixed release).
+    # Vaultline uses it directly and the cron schedule parser depends on it,
+    # so dropping it means replacing both: a planned migration, not a patch.
+    # Decided 2026-12-17. Revisit when a vulnerability is filed against
+    # chrono, or when the chrono+cron migration (jiff or time) lands.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, not vulnerable; migration with cron planned" },
+]
 
 [licenses]
 confidence-threshold = 0.8

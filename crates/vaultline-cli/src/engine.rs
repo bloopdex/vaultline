@@ -355,13 +355,55 @@ impl ResticFailure {
             ),
             ResticFailure::Generic => {
                 let tail = stderr_tail(stderr);
+                let hint = transport_hint(&String::from_utf8_lossy(stderr))
+                    .map(|h| format!("{h} — "))
+                    .unwrap_or_default();
                 if tail.is_empty() {
-                    VaultlineError::new(ErrorKind::Operational, "restic failed".to_string())
+                    VaultlineError::new(ErrorKind::Operational, format!("{hint}restic failed"))
                 } else {
-                    VaultlineError::new(ErrorKind::Operational, format!("restic failed: {tail}"))
+                    VaultlineError::new(
+                        ErrorKind::Operational,
+                        format!("{hint}restic failed: {tail}"),
+                    )
                 }
             }
         }
+    }
+}
+
+/// A plain-language diagnosis for the storage-transport failures restic
+/// relays from ssh (sftp) or rclone (ftp) — ADR-011. The raw stderr tail
+/// still follows it; unrecognized failures get no hint, never a guess.
+fn transport_hint(stderr: &str) -> Option<&'static str> {
+    if stderr.contains("Host key verification failed") {
+        Some(
+            "SFTP host key verification failed: the server's key is missing from the known_hosts file or has CHANGED — verify the server's fingerprint out of band before adding it (Vaultline never trusts an unknown key)",
+        )
+    } else if stderr.contains("Permission denied (") {
+        Some(
+            "SFTP authentication failed: the server rejected the login (check storage.user and storage.key_file, or the ssh agent)",
+        )
+    } else if stderr.contains("FTP connection") && stderr.contains(": 530 ") {
+        Some(
+            "FTP login rejected: check storage.user and the variable storage.ftp_password_env names",
+        )
+    } else if stderr.contains("tls: failed to verify certificate") || stderr.contains("x509: ") {
+        Some(
+            "FTPS certificate verification failed: the server's certificate is not trusted by this host — install its CA in the system trust store (Vaultline never skips verification)",
+        )
+    } else if stderr.contains("FTP connection") && stderr.contains("i/o timeout") {
+        Some(
+            "the FTP server did not answer in time — check host and port, and that storage.tls matches the server (an implicit/explicit mismatch stalls until the timeout)",
+        )
+    } else if stderr.contains("unable to start the sftp session") {
+        // restic relays ssh's own stderr asynchronously and can exit before
+        // it is flushed (observed under load), so ssh's reason may be
+        // missing — this is restic's stable line for every such failure.
+        Some(
+            "SFTP session could not start: ssh exited before the SFTP handshake — usually an unknown or changed host key (known_hosts), a rejected key, or an unreachable host; run `ssh -p <port> <user>@<host>` with the same key and known_hosts to see ssh's own reason",
+        )
+    } else {
+        None
     }
 }
 
@@ -527,6 +569,51 @@ mod tests {
         let err =
             ResticFailure::Generic.into_error("PW", b"Fatal: unable to open repo\nMore detail\n");
         assert!(err.to_string().contains("unable to open repo"));
+    }
+
+    /// Transport failures get a plain-language diagnosis ahead of the raw
+    /// tail (ADR-011). The stderr samples are the real lines the probes
+    /// recorded (restic 0.20.0 + rclone 1.76.1 + OpenSSH).
+    #[test]
+    fn transport_failures_are_diagnosed() {
+        let cases: [(&[u8], &str); 6] = [
+            (
+                b"Fatal: Fatal: create repository at sftp://u@127.0.0.1:2230//x failed: unable to start the sftp session, error: error receiving version packet from server: server unexpectedly closed connection: unexpected EOF\n",
+                "SFTP session could not start",
+            ),
+            (
+                b"subprocess ssh: vaultline-backup@127.0.0.1: Permission denied (publickey).\nFatal: unable to open repository at sftp://u@h:22//x: unable to start the sftp session\n",
+                "SFTP authentication failed",
+            ),
+            (
+                b"rclone: CRITICAL: Failed to create file system for \"x\": NewFs: failed to make FTP connection to \"127.0.0.1:2121\": 530 \"Incorrect password, not logged in\"\nFatal: unable to open repository at rclone:x: error talking HTTP to rclone: exit status 1\n",
+                "FTP login rejected",
+            ),
+            (
+                b"rclone: CRITICAL: NewFs: failed to make FTP connection to \"127.0.0.1:2124\": tls: failed to verify certificate: x509: certificate signed by unknown authority\n",
+                "FTPS certificate verification failed",
+            ),
+            (
+                b"rclone: CRITICAL: NewFs: failed to make FTP connection to \"127.0.0.1:2124\": read tcp 127.0.0.1:60933->127.0.0.1:2124: i/o timeout\n",
+                "the FTP server did not answer in time",
+            ),
+            (
+                b"Host key verification failed.\nFatal: unable to open repository at sftp://u@h:22//x: unable to start the sftp session\n",
+                "SFTP host key verification failed",
+            ),
+        ];
+        for (stderr, expected) in cases {
+            let err = ResticFailure::Generic.into_error("PW", stderr);
+            let text = err.to_string();
+            assert!(text.starts_with(expected), "{text}");
+            assert!(
+                text.contains("restic failed: "),
+                "the raw tail follows: {text}"
+            );
+            assert_eq!(err.exit_code(), 1);
+        }
+        let plain = ResticFailure::Generic.into_error("PW", b"Fatal: something else\n");
+        assert_eq!(plain.to_string(), "restic failed: Fatal: something else");
     }
 
     #[test]

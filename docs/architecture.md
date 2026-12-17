@@ -65,9 +65,12 @@ password as an environment variable (never argv), `--json` output parsed
 tolerantly, and failures classified by exit code + stderr message — the
 amendment in ADR-002 records why (the exit-code tables differ between
 restic versions; the messages are stable). The storage adapter builds
-restic repository URLs for local / s3 / sftp targets (ADR-004) and
+restic repository URLs for local / s3 / sftp / ftp targets (ADR-004,
+ADR-011) and the per-backend restic options (`restic_storage_opts`: the
+sftp ssh arguments, or the rclone program for ftp), and
 forwards credential environment variables; connectivity is carried by
-restic's own backends.
+restic's own backends (ftp goes through restic's rclone backend with an
+on-the-fly remote; no rclone configuration file is read).
 
 `vaultline-cli::backup` is the orchestration: quiesce rules, git mirror
 staging, config-reference recording (never copied), per-engine database

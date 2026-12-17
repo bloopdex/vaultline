@@ -3,6 +3,9 @@
 //! disaster-recovery end-to-end (L6 shape). Each test skips with a note
 //! when its requirements (restic, sqlite3, Docker) are absent.
 
+mod support;
+use support::skip;
+
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpListener;
@@ -143,7 +146,7 @@ application:
 #[test]
 fn restore_executes_the_procedure_sandbox_then_promote() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -205,7 +208,7 @@ fn restore_executes_the_procedure_sandbox_then_promote() {
 #[test]
 fn restore_refuses_to_overwrite_existing_files() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -244,8 +247,8 @@ fn restore_refuses_to_overwrite_existing_files() {
 /// the files land at the mapped location.
 #[test]
 fn cross_platform_restore_lands_at_the_mapped_target() {
-    if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -295,8 +298,8 @@ fn cross_platform_restore_lands_at_the_mapped_target() {
 /// prefix length (ties go to the later entry — the CLI comes last).
 #[test]
 fn cli_path_map_overrides_the_configuration_on_a_tie() {
-    if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -347,7 +350,7 @@ fn cli_path_map_overrides_the_configuration_on_a_tie() {
 #[test]
 fn disaster_recovery_end_to_end() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -386,7 +389,7 @@ fn disaster_recovery_end_to_end() {
 #[test]
 fn restore_polls_the_health_endpoint() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -430,7 +433,7 @@ fn restore_polls_the_health_endpoint() {
 #[test]
 fn verify_reaches_l4_and_records_it() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -477,7 +480,7 @@ fn verify_reaches_l4_and_records_it() {
 #[test]
 fn restore_verify_checks_the_restored_sqlite_copy() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -518,7 +521,7 @@ fn restore_verify_checks_the_restored_sqlite_copy() {
 #[test]
 fn verify_reaches_l5_for_sqlite() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -543,7 +546,7 @@ fn verify_reaches_l5_for_sqlite() {
 #[test]
 fn inspect_shows_the_snapshot_record() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -560,13 +563,40 @@ fn inspect_shows_the_snapshot_record() {
     assert_eq!(value["application"], "thornwa");
 }
 
+/// The PostgreSQL server image for the round trip, matched to the client's
+/// major version. pg_dump 17+ writes `SET transaction_timeout = 0` into
+/// every archive, and servers up to 16 reject it, so pg_restore exits
+/// non-zero (PostgreSQL's guidance: restore with a matching client). The
+/// testcontainers default, 11-alpine, broke the round trip once the runner
+/// moved to client 18. On Windows the client is the postgres:16 shim.
+fn postgres_server_tag() -> String {
+    if cfg!(windows) {
+        return "16-alpine".to_string();
+    }
+    let pg_dump = std::env::var_os("VAULTLINE_PGDUMP").unwrap_or_else(|| "pg_dump".into());
+    let output = Command::new(pg_dump)
+        .arg("--version")
+        .output()
+        .expect("pg_dump --version");
+    // "pg_dump (PostgreSQL) 18.1 (Ubuntu 18.1-1)" -> "18"
+    let text = String::from_utf8_lossy(&output.stdout);
+    let major = text
+        .split_whitespace()
+        .nth(2)
+        .and_then(|version| version.split('.').next())
+        .filter(|major| major.parse::<u32>().is_ok())
+        .unwrap_or_else(|| panic!("unexpected pg_dump --version output: {text}"));
+    format!("{major}-alpine")
+}
+
 /// PostgreSQL round trip (container-gated): dump → pg_restore into a
 /// second database → the restored rows are queryable. This is the L5
 /// rehearsal for server engines, executed through the restore command.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn postgresql_restore_round_trip() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     use testcontainers::runners::SyncRunner as _;
@@ -600,7 +630,9 @@ application:
         restore_target = yaml_path(&fixture.restore_target),
     );
 
-    let postgres = testcontainers_modules::postgres::Postgres::default();
+    use testcontainers::ImageExt as _;
+    let postgres =
+        testcontainers_modules::postgres::Postgres::default().with_tag(postgres_server_tag());
     let node = postgres.start().expect("start postgres");
     let port = node.get_host_port_ipv4(5432).expect("mapped port");
 
@@ -721,9 +753,10 @@ application:
 /// database.rs): a dump carrying CREATE DATABASE/USE would override the
 /// declared restore target.
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn mysql_restore_round_trip() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     use testcontainers::runners::SyncRunner as _;
@@ -875,9 +908,10 @@ application:
 /// MySQL against the mariadb engine — closing the mysql/mariadb kind
 /// pair (the Phase 7 candidate).
 #[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
 fn mariadb_restore_round_trip() {
     if restic_bin().is_none() || docker_available().is_none() {
-        eprintln!("skipping: restic or Docker not available (container-gated)");
+        skip("restic or Docker not available (container-gated)");
         return;
     }
     use testcontainers::runners::SyncRunner as _;
@@ -1059,7 +1093,7 @@ application:
 #[test]
 fn snapshot_selector_prefixes() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1114,7 +1148,7 @@ fn snapshot_selector_prefixes() {
 #[test]
 fn concurrent_restore_is_refused_by_the_lock() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1157,7 +1191,7 @@ fn concurrent_restore_is_refused_by_the_lock() {
 #[test]
 fn restore_step_referencing_an_uncaptured_source_is_named() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1208,7 +1242,7 @@ fn restore_step_referencing_an_uncaptured_source_is_named() {
 #[test]
 fn verify_fails_at_l3_when_the_engine_lost_the_snapshot() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1259,7 +1293,7 @@ fn verify_fails_at_l3_when_the_engine_lost_the_snapshot() {
 #[test]
 fn from_engine_restores_without_the_state_file() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
-        eprintln!("skipping: restic or sqlite3 not available");
+        skip("restic or sqlite3 not available");
         return;
     }
     let fixture = Fixture::new();
@@ -1313,7 +1347,7 @@ fn find_any(dir: &Path, name: &str) -> Option<PathBuf> {
 #[test]
 fn a_single_file_source_restores() {
     if restic_bin().is_none() {
-        eprintln!("skipping: restic not available");
+        skip("restic not available");
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");

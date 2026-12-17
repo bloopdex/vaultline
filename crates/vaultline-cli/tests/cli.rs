@@ -251,18 +251,72 @@ fn init_sftp_template_validates() {
         .stdout(predicate::str::contains("storage sftp"));
 }
 
-/// An unsupported backend (ftp — excluded per ADR-004) is a usage error.
+/// The ftp template (ADR-011) writes a valid FTPS configuration whose
+/// `validate` summary names the transport security.
+#[test]
+fn init_ftp_template_writes_a_valid_ftps_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("vaultline.yml");
+
+    vaultline()
+        .args(["init", "--name", "my-app", "--template", "ftp", "--config"])
+        .arg(&config)
+        .assert()
+        .success();
+    let written = std::fs::read_to_string(&config).expect("written");
+    assert!(written.contains("tls: explicit"), "{written}");
+
+    vaultline()
+        .args(["validate", "--config"])
+        .arg(&config)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("storage ftp (FTPS, explicit TLS)"));
+}
+
+/// Plaintext FTP validates only with a visible warning and a label that
+/// says PLAINTEXT — never presented as a secure transport (ADR-011).
+#[test]
+fn validate_flags_plaintext_ftp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("vaultline.yml");
+    vaultline()
+        .args(["init", "--name", "my-app", "--template", "ftp", "--config"])
+        .arg(&config)
+        .assert()
+        .success();
+    let plaintext = std::fs::read_to_string(&config)
+        .expect("written")
+        .replace("tls: explicit", "tls: none");
+    std::fs::write(&config, plaintext).expect("rewrite");
+
+    let output = vaultline()
+        .args(["validate", "--config"])
+        .arg(&config)
+        .output()
+        .expect("runs");
+    assert!(output.status.success());
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(all.contains("PLAINTEXT"), "{all}");
+    assert!(all.contains("unencrypted"), "{all}");
+}
+
+/// An unsupported backend (gcs — not implemented, ADR-009) is a usage error.
 #[test]
 fn init_unknown_template_is_usage_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("vaultline.yml");
 
     vaultline()
-        .args(["init", "--name", "x", "--template", "ftp", "--config"])
+        .args(["init", "--name", "x", "--template", "gcs", "--config"])
         .arg(&config)
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("ftp"));
+        .stderr(predicate::str::contains("gcs"));
     assert!(
         !config.exists(),
         "no file may be written for an unknown template"
