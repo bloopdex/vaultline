@@ -49,7 +49,14 @@ ssl_ciphers=HIGH
 rsa_cert_file=$dir/cert.pem
 rsa_private_key_file=$dir/key.pem
 EOF
-    sudo vsftpd "$dir/$mode.conf"
+    # vsftpd refuses a config file not owned by the user running it (root).
+    sudo chown root:root "$dir/$mode.conf"
+    # vsftpd reports startup errors ("500 OOPS: ...") on fd 0, its control
+    # channel, so fd 0 and the output go to a log that is printed on failure.
+    if ! sudo vsftpd "$dir/$mode.conf" >"$dir/$mode.log" 2>&1 0>&1; then
+        cat "$dir/$mode.log" >&2
+        exit 1
+    fi
 done
 
 # Both must be listening before the tests start.
@@ -59,6 +66,7 @@ for port in 2121 2990; do
         i=$((i + 1))
         if [ "$i" -gt 50 ]; then
             echo "vsftpd did not listen on $port" >&2
+            cat "$dir"/*.log >&2
             exit 1
         fi
         sleep 0.2
