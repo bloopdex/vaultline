@@ -9,7 +9,7 @@
 # The account is a throwaway on an ephemeral runner; the name and password
 # match the FTP_USER / FTP_PASSWORD constants in the test suite.
 # Usage: scripts/ci-ftps-servers.sh <dir>   (writes <dir>/cert.pem)
-set -eu
+set -eux
 dir=$1
 user=vaultline-backup
 password=ftp-Pa55-word-UNIQUE-7731
@@ -17,7 +17,7 @@ password=ftp-Pa55-word-UNIQUE-7731
 mkdir -p "$dir"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 \
     -addext subjectAltName=IP:127.0.0.1 \
-    -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+    -keyout "$dir/key.pem" -out "$dir/cert.pem"
 
 sudo useradd --create-home --shell /bin/sh "$user"
 echo "$user:$password" | sudo chpasswd
