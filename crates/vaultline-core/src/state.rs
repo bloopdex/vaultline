@@ -72,9 +72,26 @@ pub struct PruneRecord {
     pub forgotten: Vec<String>,
     /// How many recorded snapshots the retention plan kept.
     pub kept: usize,
+    /// Whether the repository space was reclaimed (`restic prune`
+    /// completed, or there was nothing to reclaim). `false` means the
+    /// forget happened but the reclamation did not: the next applied prune
+    /// retries it. Records from before this field only ever followed a
+    /// completed reclamation.
+    #[serde(default = "reclaimed_by_default")]
+    pub reclaimed: bool,
+}
+
+fn reclaimed_by_default() -> bool {
+    true
 }
 
 impl Operations {
+    /// Whether an earlier applied prune forgot snapshots but did not finish
+    /// reclaiming their space.
+    pub fn reclaim_pending(&self) -> bool {
+        self.prunes.iter().any(|p| !p.reclaimed)
+    }
+
     /// Whether any prune has forgotten this snapshot id.
     pub fn is_pruned(&self, snapshot_id: &str) -> bool {
         self.prunes
@@ -318,6 +335,21 @@ mod tests {
         IntegrityInfo, RestoreMetadata, SourceManifest, SourceManifestEntry, VerificationLevel,
     };
     use chrono::DateTime;
+
+    #[test]
+    fn prune_records_without_the_reclaimed_field_are_complete() {
+        // A state file written before the field existed.
+        let old: Operations = serde_json::from_str(
+            r#"{"last_verify_at":null,"last_prune_at":null,"prunes":[{"at":"2026-09-07T10:00:00Z","forgotten":["a"],"kept":2}]}"#,
+        )
+        .unwrap();
+        assert!(old.prunes[0].reclaimed);
+        assert!(!old.reclaim_pending());
+
+        let mut pending = old.clone();
+        pending.prunes[0].reclaimed = false;
+        assert!(pending.reclaim_pending());
+    }
 
     fn sample_snapshot(id: &str) -> BackupSnapshot {
         BackupSnapshot {

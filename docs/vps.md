@@ -149,6 +149,12 @@ vaultline backup prune      # dry-run: per-snapshot keep/forget with reasons
 vaultline backup prune --apply
 ```
 
+If a run was killed (OOM, reboot) and prune now reports "the repository
+is locked by another restic process", make sure nothing else is using
+the repository, then run `vaultline backup unlock` (it removes stale
+locks only) and prune again. See
+[recovering from an interrupted run](cli.md#recovering-from-an-interrupted-run).
+
 ## 9. Restore
 
 ```sh

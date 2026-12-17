@@ -118,6 +118,13 @@ threat → boundary → defense → status.
   content never enters the repository, and a failure-path test proves a
   failed dump with an embedded password prints the password NOWHERE
   (argv sanitized, env never logged, engine stderr does not echo it).
+  Corrected in the ADR-012 round: the wrong-password diagnostic for
+  every restic command interpolated the password **value** where it
+  meant to name the environment variable. A mistyped password therefore
+  reached stderr and the JSON log. The engine's error path no longer
+  receives the password at all. The message points to
+  `application.storage.password_env`, and integration tests
+  (`backup.rs`, `operations.rs`) assert the value is absent.
 
 ## Symlinks in malicious archives
 
@@ -194,5 +201,31 @@ threat → boundary → defense → status.
   engine no longer holds is noted, never blindly sent); snapshot
   records are never rewritten — the outcome is appended to the
   operations record, so what was deleted and why stays auditable.
+  The forget is recorded before `restic prune` runs, and a reclamation
+  that does not finish stays pending and is retried (ADR-012). An
+  interrupted cleanup therefore never leaves the state claiming
+  snapshots the engine no longer holds.
 - **Status**: enforced and integration-tested (dry-run purity, applied
-  idempotence, the recorded outcome).
+  idempotence, the recorded outcome, a failed reclamation reported,
+  recorded and retried, an unrecorded forget recorded).
+
+## Removing repository locks (`backup unlock`)
+
+- **Threat**: a lock of a running operation is removed, and a prune
+  then deletes data that operation still writes or reads.
+- **Boundary**: `vaultline backup unlock`.
+- **Defense**: restic's own `unlock` only, never `--remove-all`, and no
+  lock file is deleted by Vaultline. restic removes a lock only if it
+  was not refreshed for 30 minutes, or if it came from this host and
+  its process is gone. Vaultline's state lock makes the command refuse
+  while another Vaultline operation runs on this host. Remaining locks
+  are reported with their holder, with exit 1. The command never runs
+  automatically.
+- **Residual risk**: an operation on another machine that is stalled
+  (not dead) for more than 30 minutes looks stale to restic. The docs
+  tell operators never to unlock while any machine may use the
+  repository.
+- **Status**: integration-tested: a crashed holder's lock is removed, a
+  live holder's lock survives and is reported, the command refuses
+  while a Vaultline run is live, a wrong password is never printed, and
+  a missing repository is never created.

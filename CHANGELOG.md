@@ -3,7 +3,37 @@
 ## Unreleased
 
 FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
-(ADR-011).
+(ADR-011); recovery after interrupted runs (ADR-012).
+
+- **Security fix: a wrong repository password was printed.** The
+  diagnostic for a rejected password interpolated the password *value*
+  where it meant to name its environment variable ("check the
+  <your password> environment variable"). That affected every restic
+  command, on stderr and in the JSON log. The error path no longer
+  receives the password. The message now points to
+  `application.storage.password_env`, and tests assert the value is
+  absent.
+- **`vaultline backup unlock`** removes the stale restic locks a crashed
+  run leaves in the repository. It uses restic's own `unlock` (never
+  `--remove-all`), refuses while another Vaultline operation runs on
+  this host, never creates a repository, and reports any remaining
+  (live) lock with its holder and exit 1. Never run it while another
+  machine may be using the repository. Recovery steps:
+  `docs/cli.md#recovering-from-an-interrupted-run`.
+- **Lock contention is no longer diagnosed as a wrong password.**
+  restic ≥ 0.17 exits 11 when the repository is locked, and Vaultline
+  read 11 as "password rejected". The message now decides: "locked by
+  another restic process (… locked by PID … on HOST …)" plus the unlock
+  hint. This applies to prune, verify, and the inline L2 check.
+- **Prune finishes an interrupted space reclamation.** The forget is
+  recorded before `restic prune` runs (`"reclaimed": false` until it
+  completes). A failed or killed `restic prune` is reported as such, and
+  the next `--apply` retries it even with nothing new to forget. Before,
+  that space was never reclaimed. A snapshot the engine no longer holds
+  but the state never recorded as forgotten is recorded and reclaimed.
+  `--apply` with nothing to reclaim no longer runs `restic prune` and no
+  longer claims "repository space reclaimed". The dry run mentions a
+  pending reclamation. The state schema stays 1 (additive field).
 
 - **`kind: ftp` storage** goes through restic's rclone backend (rclone
   is a runtime tool for ftp only, located through `VAULTLINE_RCLONE_BIN`

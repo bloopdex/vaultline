@@ -128,7 +128,11 @@ defining end-to-end test.
   including the full recovery rehearsal at L6 with executable app
   checks, and records the level actually reached
 - `vaultline backup prune` — explainable retention (per-snapshot
-  reasons, dry-run by default, engine cross-check before any forget)
+  reasons, dry-run by default, engine cross-check before any forget;
+  an interrupted space reclamation is recorded and retried)
+- `vaultline backup unlock` — recovery after a crashed run: removes
+  stale restic repository locks through restic's own `unlock`, never a
+  live one ([recovery steps](docs/cli.md#recovering-from-an-interrupted-run))
 - `vaultline schedule run` / `doctor` / `status` / `timer` — the
   operations surface (due-ness execution, diagnostics, systemd units)
 - `vaultline version` — the versioned surfaces (binary, state schema,

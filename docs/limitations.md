@@ -108,34 +108,32 @@ ADR-008 amendments). What remains:
   after restic exits 0 with a summary. The next run succeeds, and
   `check --read-data` passes (`ftp_interrupted_upload_never_becomes_a_backup`).
   The orphan occupies space until the next `vaultline backup prune --apply`
-  that forgets a snapshot (that run calls `restic prune`, which deletes
-  unreferenced files).
+  that runs `restic prune`: one that forgets a snapshot, or one that
+  retries an earlier unfinished reclamation (ADR-012). A prune with
+  nothing to forget or retry does not run `restic prune`, because that is
+  a full repository scan under an exclusive lock.
 - **What would remove it**: an upload-to-temp-then-rename mode in
   rclone's restic bridge.
 
-## A crashed run leaves restic's repository lock (every backend)
+## A crashed run leaves restic's repository lock until `backup unlock` (every backend)
 
-- **What is missing**: automatic removal of the engine's own stale lock.
+- **What is missing**: *automatic* removal of the engine's stale lock.
   Vaultline reclaims ITS state lock after a crash (ADR-007); restic's
-  lock inside the repository stays.
-- **Why**: restic's `check` and `prune` need an exclusive repository lock
-  and refuse while the dead run's lock exists. Running `restic unlock`
-  automatically would remove only locks restic itself deems stale, but
-  that is a behavior change left for an explicit decision (a roadmap
-  item, not made in the ADR-011 round).
+  lock inside the repository stays until the operator removes it.
+- **Why**: removing a lock is safe only when nothing uses the repository
+  from any machine, and only the operator knows that. restic treats a
+  lock from another host as stale after 30 minutes without a refresh,
+  so an automatic unlock could remove the lock of an operation that is
+  stalled, not dead (ADR-012).
 - **What happens instead**: backups keep working (they take a shared
   lock). The inline L2 check fails and the snapshot is honestly recorded
-  at L1, with a warning, and `backup prune --apply` fails with the
-  "repository is locked" error — until the lock is removed:
-  `restic -r <repository> unlock` with the same environment (for
-  `kind: ftp`, the repository string is the one `vaultline` logs, with
-  `RCLONE_CONFIG=` and
-  `RCLONE_FTP_PASS=$(printf %s "$FTP_PASSWORD" | rclone obscure -)`
-  exported, plus `-o "rclone.program='<path to rclone>'"` if rclone is
-  not on PATH — the single quotes matter, because restic shell-splits
-  that value and an unquoted Windows path loses its backslashes).
-- **What would remove it**: a `vaultline` command (or a pre-step) that
-  runs `restic unlock`, which removes stale locks only.
+  at L1, with a warning, and `backup prune --apply` fails. Both errors
+  say "locked by another restic process (… locked by PID … on HOST …)"
+  and point to `vaultline backup unlock`. That command runs restic's own
+  `unlock`, removes stale locks only, and reports any lock that remains
+  (see [cli.md](cli.md#recovering-from-an-interrupted-run)).
+- **What would remove it**: nothing planned; the explicit command is the
+  design.
 
 ## FTP: passive mode only; FTPS trust comes from the system store
 
@@ -194,4 +192,5 @@ ADR-008 amendments). What remains:
 - **How to avoid it**: install the pg_dump/pg_restore matching the
   server's major version, and point `VAULTLINE_PGDUMP` /
   `VAULTLINE_PGRESTORE` at them. Observed on CI: client 18 against a
-  version 11 server fails this way.
+  version 11 server fails this way; client 18 against an 18 server
+  passes (`postgresql_restore_round_trip`, run 50053037416).
