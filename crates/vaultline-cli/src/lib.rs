@@ -14,6 +14,7 @@ pub mod restore;
 pub mod schedule;
 pub mod template;
 pub mod timer;
+pub mod unlock;
 
 pub use vaultline_core::error::{ErrorKind, VaultlineError};
 
@@ -42,6 +43,7 @@ fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {
             cli::BackupCommand::Verify(args) => restore::run_verify(args),
             cli::BackupCommand::Inspect(args) => restore::run_inspect(args),
             cli::BackupCommand::Prune(args) => prune::run_prune(args),
+            cli::BackupCommand::Unlock(args) => unlock::run_unlock(args),
         },
         cli::Command::Restore(args) => restore::run_restore(args),
         cli::Command::Schedule(args) => match args.command {

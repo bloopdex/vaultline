@@ -235,7 +235,8 @@ fn wrong_password_maps_restic_exit_11() {
         .env("VAULTLINE_STATE_DIR", fixture._dir.path().join("state"))
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("password was rejected"));
+        .stderr(predicate::str::contains("password was rejected"))
+        .stderr(predicate::str::contains("wrong-password").not());
 }
 
 /// A broken restic override fails with a clear operational error.

@@ -112,9 +112,7 @@ impl Restic {
             return Ok(());
         }
         match output.status.code() {
-            Some(code) => {
-                Err(classify_failure(code, &output.stderr).into_error(password, &output.stderr))
-            }
+            Some(code) => Err(classify_failure(code, &output.stderr).into_error(&output.stderr)),
             None => Err(VaultlineError::new(
                 ErrorKind::Operational,
                 "restic was terminated by a signal",
@@ -157,7 +155,7 @@ impl Restic {
             .args(["--json", "snapshots"])
             .output()
             .map_err(|e| self.spawn_error(e))?;
-        self.ensure_success(&output, password)?;
+        self.ensure_success(&output)?;
         let mut snapshots = Vec::new();
         for line in parse_json_lines(&output.stdout) {
             if let Value::Array(items) = line {
@@ -187,7 +185,7 @@ impl Restic {
         }
         command.arg("--").args(paths);
         let output = command.output().map_err(|e| self.spawn_error(e))?;
-        self.ensure_success(&output, password)?;
+        self.ensure_success(&output)?;
         parse_backup_summary(&output.stdout)
     }
 
@@ -202,7 +200,7 @@ impl Restic {
         opts: &[String],
     ) -> Result<()> {
         let output = self.run(&["forget"], ids, repo, password, extra_envs, opts)?;
-        self.ensure_success(&output, password)
+        self.ensure_success(&output)
     }
 
     /// Reclaim repository space from forgotten snapshots. The engine's own
@@ -216,7 +214,7 @@ impl Restic {
         opts: &[String],
     ) -> Result<()> {
         let output = self.run(&["prune"], &[], repo, password, extra_envs, opts)?;
-        self.ensure_success(&output, password)
+        self.ensure_success(&output)
     }
 
     /// Verify repository integrity (the quick structural check — the
@@ -235,7 +233,56 @@ impl Restic {
             .arg("check")
             .output()
             .map_err(|e| self.spawn_error(e))?;
-        self.ensure_success(&output, password)
+        self.ensure_success(&output)
+    }
+
+    /// Remove the repository's STALE locks with restic's own `unlock`
+    /// (never `--remove-all`, which also deletes live locks). restic
+    /// decides staleness: a lock is stale when it was not refreshed for
+    /// 30 minutes, or when it was made on this host by a process that no
+    /// longer exists. Returns how many locks restic removed.
+    pub fn unlock(
+        &self,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<u64> {
+        let output = self.run(&["unlock"], &[], repo, password, extra_envs, opts)?;
+        self.ensure_success(&output)?;
+        Ok(parse_removed_locks(&output.stdout))
+    }
+
+    /// The locks left in the repository, each restic's own lock record
+    /// (`time`, `exclusive`, `hostname`, `username`, `pid`). Read with
+    /// `--no-lock`: listing must not add a lock of its own.
+    pub fn locks(
+        &self,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<Value>> {
+        let list = ["--no-lock", "list", "locks"];
+        let output = self.run(&list, &[], repo, password, extra_envs, opts)?;
+        self.ensure_success(&output)?;
+        let mut locks = Vec::new();
+        for id in String::from_utf8_lossy(&output.stdout).split_whitespace() {
+            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let cat = ["--no-lock", "cat", "lock"];
+            let lock = self.run(&cat, &[id.to_string()], repo, password, extra_envs, opts)?;
+            // A lock whose holder finished between the two calls is gone:
+            // nothing to report.
+            if let (true, Ok(value)) = (
+                lock.status.success(),
+                serde_json::from_slice::<Value>(&lock.stdout),
+            ) {
+                locks.push(value);
+            }
+        }
+        Ok(locks)
     }
 
     fn command(&self, password: &str, extra_envs: &[(String, String)], opts: &[String]) -> Command {
@@ -264,12 +311,10 @@ impl Restic {
         }
     }
 
-    fn ensure_success(&self, output: &std::process::Output, password: &str) -> Result<()> {
+    fn ensure_success(&self, output: &std::process::Output) -> Result<()> {
         match output.status.code() {
             Some(0) => Ok(()),
-            Some(code) => {
-                Err(classify_failure(code, &output.stderr).into_error(password, &output.stderr))
-            }
+            Some(code) => Err(classify_failure(code, &output.stderr).into_error(&output.stderr)),
             None => Err(VaultlineError::new(
                 ErrorKind::Operational,
                 "restic was terminated by a signal",
@@ -304,6 +349,12 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
     if text.contains("repository does not exist") {
         return ResticFailure::RepoMissing;
     }
+    // restic >= 0.17 exits 11 on lock contention ("unable to create lock
+    // in backend: repository is already locked by PID … on HOST"); the
+    // code table below would misread that as a wrong password.
+    if text.contains("unable to create lock") || text.contains("repository is already locked") {
+        return ResticFailure::Locked;
+    }
     match code {
         // 3: historical "repository does not exist" (pre-0.19 restic).
         3 => ResticFailure::RepoMissing,
@@ -326,24 +377,39 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
 }
 
 impl ResticFailure {
-    /// Convert to a typed vaultline error. `password` names the environment
-    /// variable for diagnostics; `stderr` supplies detail for the generic
-    /// case.
-    fn into_error(self, password: &str, stderr: &[u8]) -> VaultlineError {
+    /// Convert to a typed vaultline error; `stderr` supplies detail (the
+    /// lock holder, the generic tail). It never receives the password.
+    fn into_error(self, stderr: &[u8]) -> VaultlineError {
         match self {
             ResticFailure::RepoMissing => VaultlineError::new(
                 ErrorKind::Operational,
                 "repository does not exist".to_string(),
             ),
-            ResticFailure::Locked => VaultlineError::new(
-                ErrorKind::Operational,
-                "the repository is locked by another process; retry later (restic lock held)".to_string(),
-            ),
+            ResticFailure::Locked => {
+                // restic names the holder ("… locked by PID 31084 on HOST
+                // by USER") and its age; both help decide live vs stale.
+                let text = String::from_utf8_lossy(stderr);
+                let holder: Vec<&str> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.contains("locked by") || l.starts_with("lock was created"))
+                    .collect();
+                let holder = if holder.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", holder.join("; "))
+                };
+                VaultlineError::new(
+                    ErrorKind::Operational,
+                    format!(
+                        "the repository is locked by another restic process{holder}. If that operation is still running on any machine, wait for it to finish and retry; if it was interrupted, `vaultline backup unlock` removes stale locks"
+                    ),
+                )
+            }
             ResticFailure::WrongPassword => VaultlineError::new(
                 ErrorKind::Config,
-                format!(
-                    "the repository password was rejected — check the {password} environment variable"
-                ),
+                // Never the value: this text reaches stderr and the logs.
+                "the repository password was rejected — check the environment variable named by application.storage.password_env".to_string(),
             ),
             ResticFailure::UnknownCommand => VaultlineError::new(
                 ErrorKind::Internal,
@@ -412,6 +478,16 @@ fn transport_hint(stderr: &str) -> Option<&'static str> {
 fn stderr_tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     text.lines().rev().take(3).collect::<Vec<_>>().join(" | ")
+}
+
+/// How many locks `restic unlock` reports removing ("successfully removed
+/// N locks"; nothing is printed when there was nothing to remove).
+fn parse_removed_locks(stdout: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("successfully removed "))
+        .filter_map(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .sum()
 }
 
 /// Parse restic's `--json` line stream tolerantly: every line is a JSON
@@ -532,42 +608,61 @@ mod tests {
 
     #[test]
     fn error_kinds_follow_the_exit_code_contract() {
-        assert_eq!(
-            ResticFailure::RepoMissing.into_error("PW", b"").exit_code(),
-            1
-        );
-        assert_eq!(ResticFailure::Locked.into_error("PW", b"").exit_code(), 1);
-        assert_eq!(
-            ResticFailure::WrongPassword
-                .into_error("PW", b"")
-                .exit_code(),
-            2
-        );
-        assert_eq!(
-            ResticFailure::UnknownCommand
-                .into_error("PW", b"")
-                .exit_code(),
-            1
-        );
-        assert_eq!(ResticFailure::Generic.into_error("PW", b"").exit_code(), 1);
+        assert_eq!(ResticFailure::RepoMissing.into_error(b"").exit_code(), 1);
+        assert_eq!(ResticFailure::Locked.into_error(b"").exit_code(), 1);
+        assert_eq!(ResticFailure::WrongPassword.into_error(b"").exit_code(), 2);
+        assert_eq!(ResticFailure::UnknownCommand.into_error(b"").exit_code(), 1);
+        assert_eq!(ResticFailure::Generic.into_error(b"").exit_code(), 1);
     }
 
     #[test]
-    fn wrong_password_error_names_the_environment_variable() {
-        let err = ResticFailure::WrongPassword.into_error("RESTIC_PASSWORD_THORNWA", b"");
-        assert!(err.to_string().contains("RESTIC_PASSWORD_THORNWA"));
+    fn wrong_password_error_points_at_the_password_env_setting() {
+        let err =
+            ResticFailure::WrongPassword.into_error(b"Fatal: wrong password or no key found\n");
+        assert!(err.to_string().contains("application.storage.password_env"));
     }
 
     #[test]
     fn lock_error_explains_retry() {
-        let err = ResticFailure::Locked.into_error("PW", b"");
+        let err = ResticFailure::Locked.into_error(b"");
         assert!(err.to_string().contains("locked"));
+    }
+
+    /// Regression: restic 0.20's lock contention (exit 11, probed
+    /// 2026-12-17; this is its verbatim stderr, host and user renamed) was reported as "the
+    /// repository password was rejected".
+    const RESTIC_020_LOCKED: &[u8] = b"unable to create lock in backend: repository is already locked by PID 31084 on web-1 by WEB-1\\backup (UID 0, GID 0)\n\
+lock was created at 2026-12-17 13:46:43 (3.0433086s ago)\n\
+storage ID 93990ba6\n\
+the `unlock` command can be used to remove stale locks\n";
+
+    #[test]
+    fn restic_020_lock_contention_is_locked_not_wrong_password() {
+        assert_eq!(
+            classify_failure(11, RESTIC_020_LOCKED),
+            ResticFailure::Locked
+        );
+        let err = ResticFailure::Locked.into_error(RESTIC_020_LOCKED);
+        let text = err.to_string();
+        assert_eq!(err.exit_code(), 1);
+        assert!(text.contains("locked by PID 31084 on web-1"), "{text}");
+        assert!(text.contains("lock was created at"), "{text}");
+        assert!(text.contains("vaultline backup unlock"), "{text}");
+        assert!(!text.contains("password"), "{text}");
+    }
+
+    #[test]
+    fn removed_lock_count_is_parsed() {
+        assert_eq!(parse_removed_locks(b"successfully removed 1 locks\n"), 1);
+        assert_eq!(parse_removed_locks(b"successfully removed 3 locks\n"), 3);
+        // restic prints nothing when no lock was stale.
+        assert_eq!(parse_removed_locks(b""), 0);
+        assert_eq!(parse_removed_locks(b"some other line\n"), 0);
     }
 
     #[test]
     fn stderr_tail_is_included_in_generic_failures() {
-        let err =
-            ResticFailure::Generic.into_error("PW", b"Fatal: unable to open repo\nMore detail\n");
+        let err = ResticFailure::Generic.into_error(b"Fatal: unable to open repo\nMore detail\n");
         assert!(err.to_string().contains("unable to open repo"));
     }
 
@@ -603,7 +698,7 @@ mod tests {
             ),
         ];
         for (stderr, expected) in cases {
-            let err = ResticFailure::Generic.into_error("PW", stderr);
+            let err = ResticFailure::Generic.into_error(stderr);
             let text = err.to_string();
             assert!(text.starts_with(expected), "{text}");
             assert!(
@@ -612,7 +707,7 @@ mod tests {
             );
             assert_eq!(err.exit_code(), 1);
         }
-        let plain = ResticFailure::Generic.into_error("PW", b"Fatal: something else\n");
+        let plain = ResticFailure::Generic.into_error(b"Fatal: something else\n");
         assert_eq!(plain.to_string(), "restic failed: Fatal: something else");
     }
 

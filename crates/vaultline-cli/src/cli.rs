@@ -98,6 +98,9 @@ pub enum BackupCommand {
     /// Enforce the retention policy: plan per-snapshot keep/forget
     /// decisions with reasons; forget + reclaim only with --apply.
     Prune(crate::prune::BackupPruneArgs),
+    /// Remove stale restic repository locks left by an interrupted run
+    /// (restic's own `unlock`: live locks are never removed).
+    Unlock(crate::unlock::BackupUnlockArgs),
 }
 
 #[derive(clap::Args)]
@@ -108,7 +111,7 @@ pub struct InitArgs {
     #[arg(long)]
     pub name: Option<String>,
 
-    /// The storage backend template: local, s3, or sftp (the backends
+    /// The storage backend template: local, s3, sftp, or ftp (the backends
     /// Vaultline implements — prompted on a terminal when omitted).
     #[arg(long, value_enum)]
     pub template: Option<TemplateKind>,

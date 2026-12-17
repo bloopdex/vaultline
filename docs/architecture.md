@@ -113,7 +113,11 @@ rehearsal never erases the level proven). Promotion decides on
 OnCalendar translation. `vaultline-core::retention` computes the
 deterministic keep/forget plan over recorded snapshots — every decision
 carries its reasons. `vaultline-cli::prune` applies the plan (dry-run by
-default; engine cross-check before any `forget`; outcome recorded).
+default; engine cross-check before any `forget`; the forget recorded
+before `restic prune`, which runs only when something is to be
+reclaimed: forgotten now, or pending from an unfinished earlier run,
+ADR-012). `vaultline-cli::unlock` is `backup unlock` (restic's own
+`unlock`, then the remaining locks are reported; ADR-012).
 `vaultline-cli::schedule` is the due-ness executor (anchors in the
 operations record). `vaultline-cli::ops` is `doctor`/`status` (read-only
 diagnosis). `vaultline-cli::timer` generates the systemd units

@@ -4,9 +4,9 @@
 
 ```
 vaultline init          write a commented YAML configuration template for a
-                        storage backend (local, s3, or sftp)
+                        storage backend (local, s3, sftp, or ftp)
 vaultline validate      check a vaultline.yml and report every problem
-vaultline backup run    execute the recovery definition (restic, local/s3/sftp)
+vaultline backup run    execute the recovery definition (restic, local/s3/sftp/ftp)
 vaultline backup list   list the snapshots recorded for this application
 vaultline backup verify prove a snapshot against the policy (L3–L6, the
                         recovery rehearsal included) and record the level
@@ -14,6 +14,8 @@ vaultline backup verify prove a snapshot against the policy (L3–L6, the
 vaultline backup inspect show a snapshot's full record
 vaultline backup prune  enforce retention: per-snapshot keep/forget decisions
                         with reasons; dry-run unless --apply
+vaultline backup unlock remove stale restic repository locks left by an
+                        interrupted run (live locks are never removed)
 vaultline restore       execute the definition's restore procedure
                         (sandbox-then-promote, never overwrites)
 vaultline schedule run  run whatever the definition's schedules make due
@@ -246,13 +248,136 @@ snapshot of YYYY-MM-DD (keep_daily)", …, or "matched no retention
 rule"). **Dry-run by default** — without `--apply` nothing changes.
 
 `--apply` cross-checks the engine first (only ids the engine still
-holds are forgotten — never blind), runs `restic forget` for them and
-then `restic prune` (the engine's own defaults govern repack), removes
-the forgotten snapshots' rehearsal directories (when a rehearsal
-target is declared), and records the outcome in the state file.
-Re-running after an applied prune forgets nothing more (idempotent).
-Snapshot records are never rewritten — pruning appends to the
-operations record.
+holds are forgotten — never blind), runs `restic forget` for them,
+removes the forgotten snapshots' rehearsal directories (when a
+rehearsal target is declared), records the forget in the state file,
+and then runs `restic prune` to reclaim the space (the engine's own
+defaults govern repack). Re-running after an applied prune forgets
+nothing more (idempotent). Snapshot records are never rewritten —
+pruning appends to the operations record.
+
+`restic prune` runs only when there is something to reclaim (ADR-012):
+
+- this run forgot snapshots, or
+- an earlier applied prune forgot snapshots but its `restic prune` did
+  not finish. The record says `"reclaimed": false`, and this run retries
+  it even when nothing new is forgotten.
+
+Otherwise the output ends "nothing to reclaim (restic prune not run)".
+That is deliberate. `restic prune` lists every pack and reads every
+snapshot's trees even when nothing is deleted, which on remote storage
+means many LIST requests plus downloads of whatever the local restic
+cache lacks. It also holds an exclusive lock that makes a concurrent
+backup fail.
+
+A snapshot the plan forgets, that the engine no longer holds, and that
+was never recorded as forgotten (a run killed between `forget` and its
+record, or a manual `restic forget`) is recorded now and its space
+reclaimed.
+
+**Diagnosing a failed cleanup.** When `restic prune` fails, the error
+states what already happened and what did not:
+
+```
+error: 1 snapshot(s) forgotten, 2 kept; 0 rehearsal director(y/ies) removed and recorded,
+but reclaiming repository space failed: <restic's reason>. Kept snapshots are untouched;
+the next `vaultline backup prune --apply` retries the reclamation
+```
+
+Exit code 1. The forgotten snapshots are gone from the engine and
+recorded. Their data is still in the repository: nothing is lost, the
+space is simply not freed yet. Fix the cause (network, credentials, or
+a lock: see below), then run `vaultline backup prune --apply` again. A
+dry run mentions the pending reclamation and changes nothing:
+
+```
+dry run — nothing changed. Re-run with --apply to forget 1 snapshot(s) and reclaim
+repository space. An earlier applied prune did not finish reclaiming space; --apply retries it.
+```
+
+Note: the plan lists every recorded snapshot, so a snapshot forgotten by
+an earlier apply still prints as FORGET (and counts in the dry-run
+total). `--apply` skips it and says "0 snapshot(s) forgotten".
+
+### `vaultline backup unlock`
+
+```
+vaultline backup unlock [--config <path>]
+```
+
+Removes the **stale** restic locks in the application's repository. It
+runs restic's own `restic unlock`, never `--remove-all`, and Vaultline
+never deletes lock files itself. restic treats a lock as stale when it:
+
+- has not been refreshed for 30 minutes (a running operation refreshes
+  its lock about every 5 minutes), or
+- was created on this host by a process that no longer exists.
+
+The command:
+
+1. Takes Vaultline's state lock. While another Vaultline operation runs
+   on this host, it refuses with "another vaultline process is running"
+   and does not contact the repository.
+2. Uses the same storage wiring as `backup run` (local, S3, SFTP, FTP);
+   the repository password comes from `storage.password_env`. It never
+   initializes a repository: a missing one fails with "repository does
+   not exist".
+3. Prints `removed N stale lock(s)`, then lists the locks that remain.
+   With none left it prints `the repository is not locked` and exits 0.
+   Otherwise it names each remaining holder ("shared lock by PID 1888 on
+   web-1 since …") and **exits 1**, because the repository is still
+   locked.
+
+Running it twice is safe: the second run removes nothing. If an unlock
+is interrupted, run it again.
+
+**Never run it while an operation may be using the repository from any
+machine.** On this host, restic sees a live process and keeps its lock.
+For another machine, restic can only go by the 30-minute rule. An
+operation that is stalled but not dead (a suspended VM, a network
+partition) could lose its lock, and a prune could then delete data that
+operation still expects.
+
+Exit codes: 0 when the repository is unlocked; 1 when locks remain,
+another Vaultline process runs, the repository is missing or
+unreachable; 2 for configuration errors, including a rejected password.
+Diagnostics never contain the password.
+
+#### Recovering from an interrupted run
+
+A backup, prune, or verification killed mid-run (OOM, reboot, `kill
+-9`) leaves restic's lock in the repository. Vaultline's own state lock
+is reclaimed automatically. Symptoms:
+
+- `backup run` still succeeds, but warns `repository integrity check
+  FAILED … locked by another restic process` and records the snapshot
+  at L1.
+- `backup prune --apply` fails with `the repository is locked by another
+  restic process (repository is already locked by PID … on HOST …)`.
+
+Recovery, with no manual repository edits:
+
+```sh
+# 1. Make sure nothing else is running against this repository,
+#    on this host (systemctl status vaultline-*.service) and on any other.
+# 2. Remove the stale lock(s):
+vaultline backup unlock --config /etc/vaultline/vaultline.yml
+#    removed 1 stale lock(s)
+#    the repository is not locked
+# 3. Let the next scheduled run do its L2 check, or prove it now:
+vaultline backup run --config /etc/vaultline/vaultline.yml
+# 4. Reclaim space (also finishes a prune that was interrupted):
+vaultline backup prune --config /etc/vaultline/vaultline.yml          # review
+vaultline backup prune --config /etc/vaultline/vaultline.yml --apply
+```
+
+Because `unlock` exits 1 while a live lock remains, `vaultline backup
+unlock && vaultline backup prune --apply` never prunes under someone
+else's lock.
+
+Partial uploads from an interrupted backup are never part of a snapshot.
+They are deleted by the next `restic prune` that `--apply` runs (see
+above): not immediately when nothing is forgotten or pending.
 
 ### `vaultline schedule run`
 

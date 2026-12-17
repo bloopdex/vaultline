@@ -4,8 +4,11 @@
 //! prints, every decision with its reasons. With `--apply`, the recorded
 //! snapshots the plan forgets are forgotten from the engine
 //! (cross-checked against the engine's listing first — never blind),
-//! `restic prune` reclaims space, and the outcome is recorded in the
-//! state file.
+//! the forget is recorded in the state file, and `restic prune` reclaims
+//! the space. `restic prune` runs only when there is something to reclaim:
+//! snapshots forgotten now, or an earlier reclamation that did not finish
+//! (recorded as pending, ADR-012). It is a full repository scan under an
+//! exclusive lock, so it is never run for nothing.
 
 use std::path::PathBuf;
 
@@ -29,7 +32,9 @@ pub struct BackupPruneArgs {
     pub config: PathBuf,
 
     /// Apply the plan: forget the snapshots the policy does not keep and
-    /// run `restic prune`. Without this flag nothing changes.
+    /// reclaim their space with `restic prune` (also retried when an
+    /// earlier reclamation did not finish). Without this flag nothing
+    /// changes.
     #[arg(long)]
     pub apply: bool,
 
@@ -49,6 +54,7 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         .get(&app.name)
         .map(|s| s.snapshots.as_slice())
         .unwrap_or(&[]);
+    let operations = state.applications.get(&app.name).map(|s| &s.operations);
 
     if snapshots.is_empty() {
         println!("no snapshots recorded for {} — nothing to prune", app.name);
@@ -96,9 +102,14 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     if !args.apply {
         // stdout is the machine channel in --json mode — the dry-run note
         // goes to stderr there, never into the payload.
-        let note = format!(
+        let mut note = format!(
             "dry run — nothing changed. Re-run with --apply to forget {forget_count} snapshot(s) and reclaim repository space."
         );
+        if operations.is_some_and(|o| o.reclaim_pending()) {
+            note.push_str(
+                " An earlier applied prune did not finish reclaiming space; --apply retries it.",
+            );
+        }
         if args.json {
             eprintln!("{note}");
         } else {
@@ -142,18 +153,26 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         if engine_has(engine_id) {
             engine_ids.push(engine_id.clone());
             forgotten.push(decision.snapshot_id.clone());
-        } else {
+        } else if !operations.is_some_and(|o| o.is_pruned(&snapshot.id)) {
+            // Gone from the engine but never recorded as forgotten: a run
+            // killed between `restic forget` and its record, or a manual
+            // forget. Record it now; its space may still need reclaiming.
             warn!(
                 snapshot = snapshot.id,
-                engine_id,
-                "the engine no longer holds this snapshot (already forgotten or removed); skipping"
+                engine_id, "the engine no longer holds this snapshot; recording it as forgotten"
             );
+            forgotten.push(decision.snapshot_id.clone());
         }
     }
 
+    // Space left behind by an earlier applied prune whose `restic prune`
+    // did not complete (killed, network, lock): retried now, even when
+    // nothing new is forgotten — otherwise it would never be reclaimed.
+    let pending = operations.is_some_and(|o| o.reclaim_pending());
+    let reclaim = !forgotten.is_empty() || pending;
+
     if !engine_ids.is_empty() {
         restic.forget(&engine_ids, &repo, &password, &extra_envs, &storage_opts)?;
-        restic.prune(&repo, &password, &extra_envs, &storage_opts)?;
     }
 
     // Hygiene (ADR-007, the Phase 7 candidate): a forgotten snapshot's
@@ -181,8 +200,15 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         }
     }
 
-    // Record the outcome: snapshots stay immutable; the operations record
-    // notes what was forgotten and when.
+    // Record the forget before reclaiming: snapshots stay immutable; the
+    // operations record notes what was forgotten and when, and whether the
+    // space is still to be reclaimed (ADR-012).
+    let summary = format!(
+        "{} snapshot(s) forgotten, {} kept; {} rehearsal director(y/ies) removed",
+        forgotten.len(),
+        kept_count,
+        rehearsals_removed
+    );
     let now = Utc::now();
     let mut state = State::load(&state_path)?;
     let entry = state.applications.entry(app.name.clone()).or_default();
@@ -191,14 +217,35 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         at: now,
         forgotten,
         kept: kept_count,
+        reclaimed: !reclaim,
     });
     state.save(&state_path)?;
 
-    println!(
-        "prune applied: {} snapshot(s) forgotten, {} kept; {} rehearsal director(y/ies) removed; repository space reclaimed",
-        engine_ids.len(),
-        kept_count,
-        rehearsals_removed
-    );
+    if !reclaim {
+        println!("prune applied: {summary}; nothing to reclaim (restic prune not run)");
+        return Ok(());
+    }
+    if let Err(e) = restic.prune(&repo, &password, &extra_envs, &storage_opts) {
+        return Err(VaultlineError::new(
+            e.kind,
+            format!(
+                "{summary} and recorded, but reclaiming repository space failed: {}. \
+                 Kept snapshots are untouched; the next `vaultline backup prune --apply` retries the reclamation",
+                e.message
+            ),
+        ));
+    }
+    let mut state = State::load(&state_path)?;
+    let entry = state.applications.entry(app.name.clone()).or_default();
+    for record in &mut entry.operations.prunes {
+        record.reclaimed = true;
+    }
+    state.save(&state_path)?;
+    let earlier = if pending {
+        " (including space an earlier interrupted prune left behind)"
+    } else {
+        ""
+    };
+    println!("prune applied: {summary}; repository space reclaimed{earlier}");
     Ok(())
 }

@@ -831,3 +831,463 @@ fn version_reports_the_versioned_surfaces() {
         .stdout(predicate::str::contains("\"state_schema\":1"))
         .stdout(predicate::str::contains("\"engine\":\"restic\""));
 }
+
+// ---- `vaultline backup unlock` (ADR-012) -------------------------------
+
+impl Fixture {
+    /// The repository's restic lock files, as restic lists them.
+    fn lock_count(&self) -> usize {
+        let out = self.restic(&["--no-lock", "list", "locks"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    }
+
+    /// A raw restic process holding a shared repository lock: a stdin
+    /// backup waiting for input that never comes. Returns once the lock
+    /// exists; the caller kills it (a crash) or lets it live.
+    fn hold_restic_lock(&self) -> (std::process::Child, std::process::ChildStdin) {
+        let bin = restic_bin().expect("restic present (test is gated)");
+        let mut child = Command::new(bin)
+            .arg("-r")
+            .arg(&self.repo)
+            .args(["backup", "--stdin", "--stdin-filename", "held"])
+            .env("RESTIC_PASSWORD", "test-password")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("restic holder");
+        let stdin = child.stdin.take().expect("holder stdin");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.lock_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the holder never locked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        (child, stdin)
+    }
+
+    fn unlock(&self) -> assert_cmd::assert::Assert {
+        let mut cmd = vaultline();
+        self.envs(&mut cmd);
+        cmd.args(["backup", "unlock", "--config"])
+            .arg(&self.config)
+            .assert()
+    }
+}
+
+/// A killed operation's stale lock blocks prune — and the failure says
+/// "locked", not "wrong password" (the exit-11 regression). `backup
+/// unlock` removes it, prune works again, every snapshot stays
+/// restorable, and a second unlock (an interrupted one re-run) is a no-op.
+#[test]
+fn unlock_recovers_from_a_crashed_run_and_prune_works_again() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..3 {
+        fixture.backup();
+    }
+    let (mut holder, stdin) = fixture.hold_restic_lock();
+    // A crash: no chance to release the lock. Reaped and its handle
+    // closed, so the pid is gone (an open Windows handle keeps a dead
+    // process visible to restic's same-host check).
+    holder.kill().expect("kill holder");
+    holder.wait().expect("reap holder");
+    drop((holder, stdin));
+    assert_eq!(fixture.lock_count(), 1, "the crash left its lock");
+
+    let mut prune = vaultline();
+    fixture.envs(&mut prune);
+    prune
+        .args(["backup", "prune", "--apply", "--config"])
+        .arg(&fixture.config)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("locked by another restic process"))
+        .stderr(predicate::str::contains("vaultline backup unlock"))
+        .stderr(predicate::str::contains("password").not());
+    assert_eq!(
+        fixture.engine_snapshot_count(),
+        3,
+        "a refused prune forgot nothing"
+    );
+
+    fixture
+        .unlock()
+        .success()
+        .stdout(predicate::str::contains("removed 1 stale lock(s)"))
+        .stdout(predicate::str::contains("the repository is not locked"));
+    assert_eq!(fixture.lock_count(), 0);
+
+    let mut prune = vaultline();
+    fixture.envs(&mut prune);
+    prune
+        .args(["backup", "prune", "--apply", "--config"])
+        .arg(&fixture.config)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+    let check = fixture.restic(&["check", "--read-data"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // Idempotent: nothing stale is left, nothing is removed.
+    fixture
+        .unlock()
+        .success()
+        .stdout(predicate::str::contains("removed 0 stale lock(s)"));
+}
+
+/// A live operation's lock is never removed: unlock reports the holder
+/// and fails (exit 1), and the lock is still there afterwards.
+#[test]
+fn unlock_never_removes_a_live_lock() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let (mut holder, stdin) = fixture.hold_restic_lock();
+
+    let result = fixture.unlock();
+    // Release the holder before asserting, so a failure cannot leak it.
+    drop(stdin);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    result
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("removed 0 stale lock(s)"))
+        .stderr(predicate::str::contains("still locked"))
+        .stderr(predicate::str::contains(format!(
+            "shared lock by PID {}",
+            holder.id()
+        )));
+}
+
+/// While another vaultline operation on this host is alive, unlock
+/// refuses before touching the repository: even a stale lock stays.
+#[test]
+fn unlock_refuses_while_a_vaultline_operation_runs() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let (mut dead, stdin) = fixture.hold_restic_lock();
+    dead.kill().expect("kill");
+    dead.wait().expect("reap");
+    drop((dead, stdin));
+
+    let mut vaultline_run = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .expect("holder")
+    } else {
+        Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("holder")
+    };
+    std::fs::write(
+        fixture.state_dir().join("lock"),
+        format!("pid {}\n", vaultline_run.id()),
+    )
+    .expect("state lock");
+
+    let result = fixture.unlock();
+    let _ = vaultline_run.kill();
+    let _ = vaultline_run.wait();
+    result
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("another vaultline process"));
+    assert_eq!(fixture.lock_count(), 1, "unlock touched the repository");
+}
+
+/// A wrong password is a configuration error, and the secret never
+/// appears (regression: the error used to print the password VALUE where
+/// it meant to name its variable, on every restic command).
+#[test]
+fn unlock_with_a_wrong_password_never_prints_it() {
+    let Some(mut cmd) = op_cmd() else {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    };
+    let fixture = Fixture::new();
+    fixture.backup();
+    fixture.envs(&mut cmd);
+    cmd.env("VAULTLINE_TEST_PASSWORD", "wrong-Secret-UNIQUE-4410")
+        .args(["backup", "unlock", "--config"])
+        .arg(&fixture.config)
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("password was rejected"))
+        .stderr(predicate::str::contains("application.storage.password_env"))
+        .stderr(predicate::str::contains("wrong-Secret-UNIQUE-4410").not())
+        .stdout(predicate::str::contains("wrong-Secret-UNIQUE-4410").not());
+}
+
+/// Unlock never initializes: a missing repository is an error and stays
+/// missing.
+#[test]
+fn unlock_never_creates_a_missing_repository() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture
+        .unlock()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("repository does not exist"));
+    assert!(!fixture.repo.exists(), "unlock created the repository");
+}
+
+// ---- prune: reclamation that did not finish (ADR-012) -------------------
+
+impl Fixture {
+    /// Back up once with 2 MiB of incompressible content unique to this
+    /// run, so forgetting the snapshot leaves measurable unreferenced data.
+    fn backup_unique(&self, seed: u64) {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let bytes: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let uploads = self._dir.path().join("uploads");
+        std::fs::write(uploads.join("unique.bin"), bytes).expect("unique file");
+        self.backup();
+    }
+
+    /// Bytes stored under the repository's data/ (packs).
+    fn data_bytes(&self) -> u64 {
+        fn walk(dir: &Path) -> u64 {
+            std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| {
+                            let meta = e.metadata().expect("metadata");
+                            if meta.is_dir() {
+                                walk(&e.path())
+                            } else {
+                                meta.len()
+                            }
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        }
+        walk(&self.repo.join("data"))
+    }
+
+    fn prunes(&self) -> Vec<serde_json::Value> {
+        let state: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(self.state_dir().join("state.json")).expect("state"),
+        )
+        .expect("json");
+        state["applications"]["thornwa"]["operations"]["prunes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A restic stand-in that behaves exactly like restic, except that
+    /// `prune` fails as a dropped connection would.
+    fn restic_failing_prune(&self) -> PathBuf {
+        let real = restic_bin().expect("restic present (test is gated)");
+        let real = if real.is_absolute() {
+            real
+        } else {
+            PathBuf::from("restic")
+        };
+        #[cfg(windows)]
+        {
+            let shim = self._dir.path().join("restic-failing-prune.cmd");
+            std::fs::write(
+                &shim,
+                format!(
+                    "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"prune\" (echo Fatal: simulated connection loss during prune 1>&2 & exit /b 1)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+                    real.display()
+                ),
+            )
+            .expect("shim");
+            shim
+        }
+        #[cfg(unix)]
+        {
+            let shim = self._dir.path().join("restic-failing-prune");
+            std::fs::write(
+                &shim,
+                format!(
+                    "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = prune ] && {{ echo 'Fatal: simulated connection loss during prune' >&2; exit 1; }}; done\nexec '{}' \"$@\"\n",
+                    real.display()
+                ),
+            )
+            .expect("shim");
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            shim
+        }
+    }
+
+    fn prune(&self, args: &[&str]) -> assert_cmd::assert::Assert {
+        let mut cmd = vaultline();
+        self.envs(&mut cmd);
+        cmd.args(["backup", "prune", "--config"])
+            .arg(&self.config)
+            .args(args)
+            .assert()
+    }
+}
+
+/// The forget succeeds, the reclamation fails: the failure says exactly
+/// that, the forget is recorded with the reclamation pending, a dry run
+/// mentions it and changes nothing, and the next apply — with nothing new
+/// to forget — reclaims the orphaned data. Kept snapshots stay intact, and
+/// a further apply does not run `restic prune` for nothing.
+#[test]
+fn a_failed_reclamation_is_reported_recorded_and_retried() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for seed in 1..=3 {
+        fixture.backup_unique(seed);
+    }
+    let before = fixture.data_bytes();
+
+    let mut failing = vaultline();
+    fixture.envs(&mut failing);
+    failing
+        .env("VAULTLINE_RESTIC_BIN", fixture.restic_failing_prune())
+        .args(["backup", "prune", "--apply", "--config"])
+        .arg(&fixture.config)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("1 snapshot(s) forgotten"))
+        .stderr(predicate::str::contains(
+            "reclaiming repository space failed",
+        ))
+        .stderr(predicate::str::contains("simulated connection loss"))
+        .stderr(predicate::str::contains("retries the reclamation"));
+    assert_eq!(fixture.engine_snapshot_count(), 2, "the forget happened");
+    assert_eq!(fixture.data_bytes(), before, "nothing was reclaimed");
+    let prunes = fixture.prunes();
+    assert_eq!(prunes.len(), 1);
+    assert_eq!(prunes[0]["forgotten"].as_array().expect("ids").len(), 1);
+    assert_eq!(prunes[0]["reclaimed"], false);
+
+    fixture
+        .prune(&[])
+        .success()
+        .stdout(predicate::str::contains("did not finish reclaiming space"));
+    assert_eq!(
+        fixture.data_bytes(),
+        before,
+        "a dry run changed the repository"
+    );
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("0 snapshot(s) forgotten, 2 kept"))
+        .stdout(predicate::str::contains(
+            "repository space reclaimed (including space an earlier interrupted prune left behind)",
+        ));
+    let after = fixture.data_bytes();
+    assert!(
+        after + 1024 * 1024 < before,
+        "the orphaned data was not reclaimed: {before} -> {after} bytes"
+    );
+    assert!(fixture.prunes().iter().all(|p| p["reclaimed"] == true));
+    assert_eq!(fixture.engine_snapshot_count(), 2);
+    let check = fixture.restic(&["check", "--read-data"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // Nothing forgotten, nothing pending: no full-repository prune.
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains(
+            "nothing to reclaim (restic prune not run)",
+        ));
+    assert_eq!(fixture.data_bytes(), after);
+}
+
+/// A run killed between `restic forget` and its state record (here: the
+/// forget done by hand) leaves a snapshot the engine no longer holds but
+/// the state never recorded as forgotten. The next apply records it and
+/// reclaims its space instead of skipping it forever.
+#[test]
+fn a_forget_without_a_record_is_recorded_and_reclaimed() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for seed in 1..=3 {
+        fixture.backup_unique(seed);
+    }
+    let state: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.state_dir().join("state.json")).expect("state"),
+    )
+    .expect("json");
+    let oldest = state["applications"]["thornwa"]["snapshots"][0]["engine_snapshot"]["snapshot_id"]
+        .as_str()
+        .expect("engine id")
+        .to_string();
+    let forget = fixture.restic(&["forget", &oldest]);
+    assert!(
+        forget.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forget.stderr)
+    );
+    let before = fixture.data_bytes();
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"))
+        .stdout(predicate::str::contains("repository space reclaimed"));
+    assert!(fixture.data_bytes() + 1024 * 1024 < before, "not reclaimed");
+    let prunes = fixture.prunes();
+    assert_eq!(prunes[0]["forgotten"].as_array().expect("ids").len(), 1);
+    assert_eq!(prunes[0]["reclaimed"], true);
+
+    // Recorded now: the next apply has nothing to forget or reclaim.
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("0 snapshot(s) forgotten, 2 kept"))
+        .stdout(predicate::str::contains("restic prune not run"));
+}
