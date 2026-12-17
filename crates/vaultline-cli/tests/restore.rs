@@ -563,6 +563,32 @@ fn inspect_shows_the_snapshot_record() {
     assert_eq!(value["application"], "thornwa");
 }
 
+/// The PostgreSQL server image for the round trip, matched to the client's
+/// major version. pg_dump 17+ writes `SET transaction_timeout = 0` into
+/// every archive, and servers up to 16 reject it, so pg_restore exits
+/// non-zero (PostgreSQL's guidance: restore with a matching client). The
+/// testcontainers default, 11-alpine, broke the round trip once the runner
+/// moved to client 18. On Windows the client is the postgres:16 shim.
+fn postgres_server_tag() -> String {
+    if cfg!(windows) {
+        return "16-alpine".to_string();
+    }
+    let pg_dump = std::env::var_os("VAULTLINE_PGDUMP").unwrap_or_else(|| "pg_dump".into());
+    let output = Command::new(pg_dump)
+        .arg("--version")
+        .output()
+        .expect("pg_dump --version");
+    // "pg_dump (PostgreSQL) 18.1 (Ubuntu 18.1-1)" -> "18"
+    let text = String::from_utf8_lossy(&output.stdout);
+    let major = text
+        .split_whitespace()
+        .nth(2)
+        .and_then(|version| version.split('.').next())
+        .filter(|major| major.parse::<u32>().is_ok())
+        .unwrap_or_else(|| panic!("unexpected pg_dump --version output: {text}"));
+    format!("{major}-alpine")
+}
+
 /// PostgreSQL round trip (container-gated): dump → pg_restore into a
 /// second database → the restored rows are queryable. This is the L5
 /// rehearsal for server engines, executed through the restore command.
@@ -604,7 +630,9 @@ application:
         restore_target = yaml_path(&fixture.restore_target),
     );
 
-    let postgres = testcontainers_modules::postgres::Postgres::default();
+    use testcontainers::ImageExt as _;
+    let postgres =
+        testcontainers_modules::postgres::Postgres::default().with_tag(postgres_server_tag());
     let node = postgres.start().expect("start postgres");
     let port = node.get_host_port_ipv4(5432).expect("mapped port");
 

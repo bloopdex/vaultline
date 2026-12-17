@@ -176,3 +176,22 @@ ADR-008 amendments). What remains:
   FTP retry window above, a failing FTP run is silent for minutes.
 - **What would remove it**: streaming restic's stderr into Vaultline's
   log as it arrives (a roadmap item).
+
+## PostgreSQL: pg_dump/pg_restore must match the server's major version
+
+- **What is missing**: tolerance for a client that is newer than the
+  server. Since PostgreSQL 17, pg_dump writes `SET transaction_timeout = 0`
+  into every archive. A server at version 16 or older rejects it, and
+  pg_restore then exits non-zero even when the rest of the restore
+  succeeded.
+- **Why**: Vaultline cannot tell a harmless pg_restore error from a real
+  one, so any non-zero exit fails the `restore_database` step. That is
+  the conservative choice for a recovery tool.
+- **What happens instead**: the restore reports `pg_restore failed for
+  database "<name>"` with pg_restore's own message (here,
+  `unrecognized configuration parameter "transaction_timeout"`). Content
+  restored by earlier steps stays, and Vaultline never overwrites.
+- **How to avoid it**: install the pg_dump/pg_restore matching the
+  server's major version, and point `VAULTLINE_PGDUMP` /
+  `VAULTLINE_PGRESTORE` at them. Observed on CI: client 18 against a
+  version 11 server fails this way.

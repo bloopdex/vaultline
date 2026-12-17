@@ -73,6 +73,13 @@ FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
   that and passes `--include-ignored`, so on Linux every gated test must
   execute. Locally this immediately exposed one hidden skip: the symlink
   defense test had never run on Windows without admin rights.
+- **The PostgreSQL restore test uses a server that matches the client.**
+  The runner's client moved to 18, and pg_dump 17+ archives carry
+  `SET transaction_timeout = 0`, which the old default server image
+  (PostgreSQL 11, end-of-life) rejects. The test now picks the server
+  image from the client's major version. docs/limitations.md tells users
+  to match their pg_dump/pg_restore to the server; Vaultline still treats
+  any pg_restore error as a failed restore.
 - **The S3 end-to-end test runs against `rclone serve s3`.** MinIO's
   public images were withdrawn: Docker Hub returns 404 and quay.io
   returns 401, which broke the old container test (on `master` too). The
