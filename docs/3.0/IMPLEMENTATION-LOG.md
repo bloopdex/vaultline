@@ -99,8 +99,8 @@ result that was not observed.
   - `restore --from-engine` and `--dry-run` stay unrecorded.
 - **Tests:**
   - `tests/execution.rs`:
-    - SIGTERM during backup, prune (`forget`), verify (L3 `restore`)
-      and restore, each giving exit 130, `interrupted`, and a next
+    - SIGTERM during backup, prune (`forget`), verify (`snapshots`,
+      its L3 cross-check) and restore, each giving exit 130, `interrupted`, and a next
       real backup that succeeds. This is unix-only, ignored on Windows
       with a reason;
     - a hung backup stopped at `timeout: 2s` (exit 9);

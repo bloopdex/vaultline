@@ -265,8 +265,8 @@ fn sigterm_during_backup_prune_check_and_restore_is_interrupted() {
 
         interrupt(&f, &["backup", "run"], "backup", "backup");
         interrupt(&f, &["backup", "prune", "--apply"], "prune", "forget");
-        // L3 verification restores the snapshot into a scratch directory.
-        interrupt(&f, &["backup", "verify", "latest"], "verify", "restore");
+        // Verification up to L3 cross-checks the repository's snapshot list.
+        interrupt(&f, &["backup", "verify", "latest"], "verify", "snapshots");
         let target = f.path("target");
         interrupt(
             &f,
