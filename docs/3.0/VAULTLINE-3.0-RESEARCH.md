@@ -137,7 +137,7 @@ distribution gap (B.4) makes versions matter.
 | `key add/list/remove/passwd` subcommands | 0.17 | A rotation workflow |
 | `backup --stdin-from-command` | 0.17 | Dumps that fail the backup when the dump fails |
 | `backup --skip-if-unchanged` | 0.17 | Fewer snapshots for static sources |
-| resumable `prune`; clean shutdown on SIGTERM | 0.17 | Safe cancellation |
+| resumable `prune`; clean shutdown on SIGTERM | 0.17 | Safe cancellation. Probed: the lock is removed, but the exit code is 1 on 0.17.1/0.18.1 and 130 on 0.20.0, and a restic blocked on stdin does not exit ([probes](probes/RESTIC-PROBES.md)) |
 | `exit_error` JSON on stderr; `check --json` (`num_errors`, `broken_packs`, `suggest_repair_index`, `suggest_prune`) | 0.18 | Structured health results |
 | Snapshot filters on `check` | 0.19 | Scoped verification |
 | `prune --json`; `restore` rejects out-of-order trees (symlink-escape fix); `--delete` no longer deletes a directory whose tree failed to load; `repair packs` handles missing packs | 0.20 | Safer restore, structured prune |
@@ -225,8 +225,10 @@ possible. 3.0 keeps it.
 - **The restic distribution gap.** Ubuntu 22.04's apt has 0.12.1 and
   24.04's has 0.16.4, which has neither exit codes 10–12 nor any JSON
   errors. CI runs 0.18.1 (ubuntu-26.04 apt) and 0.20.0 (Windows,
-  pinned). 0.16.4 is supported today only through message parsing, and
-  CI does not exercise it.
+  pinned). 0.16.4 is supported today only through message parsing.
+  Since 2026-12-24 the 2.0.x CI also runs pinned 0.16.4 and 0.17.1 jobs
+  (PR #9). Their first run, against 2.0.1 code (PR #7), found one
+  0.16.4 message the classifier missed. PR #9 fixed it.
 
 ### B.5 Engine decision re-checked
 
@@ -423,17 +425,25 @@ for appeal; a distributed control plane; microservices; an AI
 assistant; every storage provider; rewriting stable components. None
 of the ten areas needs any of them.
 
-### Open questions (need the user or a probe)
+### Open questions (answered 2026-12-24)
 
-1. **The restic floor.** ADR-013 proposes ≥ 0.17.1. Should it be
-   ≥ 0.18 to get JSON `exit_error` and `check --json`, at the cost of
-   excluding more distribution packages? (0.18 is what CI's Linux job
-   runs.)
-2. **Multi-destination** (one backup to two repositories, the 3-2-1
-   rule) is classified Optional. It is the largest single feature. Is
-   it a 3.0 requirement for you?
-3. **History storage.** The design proposes JSON Lines files, not
-   SQLite (DESIGN §D-2). Acceptable?
-4. **Probes before implementation**: restic SIGTERM exit code;
-   `forget <ids> --json` output on 0.20; `restore --dry-run` output
-   shape on 0.17.1 vs 0.20.
+1. **The restic floor.** *Answer: keep 0.17.1, provisionally.* The
+   floor is revisited after the compatibility CI and the probes. Not
+   raised to 0.18 for convenience.
+   - The evidence so far: on 2.0.1 code, 0.17.1 and 0.18.1 each pass
+     the full Linux gate (296/296, run 51648082453). 0.16.4 failed 1 of
+     296, a missing-repository diagnosis.
+   - With that fixed on `release/2.0.x` (PR #9, merged `db03083`),
+     0.16.4, 0.17.1 and 0.18.1 each pass 315/315, and Windows with
+     0.20.0 passes 296 with 15 ignored (run 51650857628).
+   - Of the probed behaviors, `restore --dry-run` and lock cleanup on
+     SIGTERM need ≥ 0.17. None needs 0.18: its `exit_error` JSON adds
+     detail but changes no decision.
+2. **Multi-destination.** *Answer: stays optional.* The conditions for
+   promoting it to core are in DESIGN §D-4.
+3. **History storage.** *Answer: JSON Lines accepted.* The seven points
+   to specify before implementation are in DESIGN §D-2.
+4. **Probes before implementation.** *Done.* The results are in
+   [probes/RESTIC-PROBES.md](probes/RESTIC-PROBES.md), with fixtures
+   for 0.16.4, 0.17.1, 0.18.1 and 0.20.0. D-5, D-8 and D-9 are updated
+   from them.

@@ -22,12 +22,19 @@ merged forward. 3.0 never relies on a redesign to fix a defect that
 
 ## Phase 0 — 2.0.2 maintenance release (precondition, not 3.0)
 
+**Status: done.** Vaultline 2.0.2 was released 2026-12-24:
+- `v2.0.2` at `b70da86`;
+- https://github.com/bloopdex/vaultline/releases/tag/v2.0.2;
+- the record is `docs/release/2.0.2.md` on `release/2.0.x`.
+
 Scope: the research §A.2 list.
 
-- **M4, unknown fields**: refuse to save a state file whose `version`
-  is newer than the binary's, instead of dropping fields. This is the
-  one Phase 0 item 3.0 depends on: it makes 2.0.2 safe to run after a
-  3.0 test install.
+- **M4, unknown fields.** *Correction:* this was already satisfied.
+  Every 2.x binary refuses a state file whose `version` is not 1, both
+  on load and therefore before any save (`State::load`,
+  `unsupported_state_version_is_refused`). A 3.0 state (v2) is refused,
+  not rewritten. 2.0.2 documents the remaining case, a downgrade below
+  2.0.1, in `docs/limitations.md`.
 - M8 (https health checks, connect timeout), M9 (volume restore on a
   fresh host, the declared image), M10 (path-map component matching).
 - Percent-decoding of URI userinfo.
@@ -166,13 +173,13 @@ Design: D-6, plus the release work.
 
 ## Recommended next step
 
-**Phase 0 (2.0.2) on `release/2.0.x`**, then the three Phase 1
-pre-implementation probes:
+Done on 2026-12-24:
+- Phase 0 (2.0.2);
+- the three probes ([probes/RESTIC-PROBES.md](probes/RESTIC-PROBES.md));
+- the restic 0.17.1 CI job (on `release/2.0.x`, PR #9);
+- the owner's answers to the three open questions.
 
-1. the restic SIGTERM exit code;
-2. `forget <ids> --json` output on 0.20;
-3. the `restore --dry-run --json` shape on 0.17.1 and 0.20.
-
-Then pin the restic 0.17.1 CI job. Phase 1 implementation starts only
-after the research open questions are answered: the restic floor,
-whether multi-destination is core, and the history format.
+**Next:** write the seven JSON Lines history definitions (DESIGN §D-2)
+and the D-9 exit-code table as reviewed decisions. Then confirm or
+revise the 0.17.1 floor, and move ADR-013 to *accepted*. Phase 1
+implementation starts only after that review.

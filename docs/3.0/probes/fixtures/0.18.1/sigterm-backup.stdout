@@ -1,0 +1,5 @@
+{"message_type":"status","seconds_remaining":8,"percent_done":0.0024450886994600296,"total_files":1,"total_bytes":1610612736,"bytes_done":3938091,"current_files":["/tmp/tmp.Ln2ON6xCO2/big/random.bin"]}
+{"message_type":"status","seconds_remaining":5,"percent_done":0.006933135290940602,"total_files":1,"total_bytes":1610612736,"bytes_done":11166596,"current_files":["/tmp/tmp.Ln2ON6xCO2/big/random.bin"]}
+... (197 status lines trimmed for the fixture; full output in CI artifact) ...
+{"message_type":"status","seconds_elapsed":3,"seconds_remaining":1,"percent_done":0.7419123742729425,"total_files":1,"total_bytes":1610612736,"bytes_done":1194933519,"current_files":["/tmp/tmp.Ln2ON6xCO2/big/random.bin"]}
+{"message_type":"status","seconds_elapsed":3,"seconds_remaining":1,"percent_done":0.746306736022234,"total_files":1,"total_bytes":1610612736,"bytes_done":1202011134,"current_files":["/tmp/tmp.Ln2ON6xCO2/big/random.bin"]}

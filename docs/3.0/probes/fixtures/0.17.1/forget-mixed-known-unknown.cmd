@@ -1,0 +1,1 @@
+restic forget --json 4adbdad4159a460a3338e5c2ae6fd0e77d94aae144bef0b656b30301fd038795 deadbeef

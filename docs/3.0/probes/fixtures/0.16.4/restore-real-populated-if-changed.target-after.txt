@@ -1,0 +1,5 @@
+a.txt
+emptydir
+extra.txt
+link-to-a
+sub

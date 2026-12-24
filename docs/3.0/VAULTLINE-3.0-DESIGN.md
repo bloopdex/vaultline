@@ -14,8 +14,9 @@ appear.
 
 Rules that apply to every change:
 
-- restic is the engine. **The minimum is restic 0.17.1** (D-9; open
-  question 1 in the research).
+- restic is the engine. **The minimum is restic 0.17.1, provisionally**
+  (D-9; owner decision 2026-12-24, to be revisited with the
+  compatibility CI and the [probe results](probes/RESTIC-PROBES.md)).
 - No secret value is ever written to state, history, JSON output, logs
   or a generated unit. Every new output surface gets a leak test in the
   style of `no_failure_path_ever_prints_a_password`.
@@ -178,7 +179,87 @@ entries. The leak test.
 **Migration.** No history exists in 2.x. On first run, 3.0 seeds one
 `imported` entry per recorded snapshot and prune record, marked as
 imported, so health has a baseline. State gets `STATE_VERSION = 2`.
-2.0.2 must refuse a v2 state (Phase 0) rather than rewrite it (M4).
+Every 2.x binary already refuses a state file whose `version` is not 1
+(`State::load`, test `unsupported_state_version_is_refused`), so 2.0.x
+refuses a v2 state rather than rewriting it. No 2.0.x change is needed.
+
+**Format decision (owner, 2026-12-24): JSON Lines is accepted.** It is
+a decision, not permission to implement. **Before any history code is
+written**, the points below must be specified, reviewed and agreed.
+Each has a proposed starting point.
+
+1. **Schema and evolution.**
+   - Every line is one JSON object with `"schema":
+     "vaultline.history/<n>"`, an operation id, an `event`
+     (`started`, `finished`, `closed` for an interrupted run that a later
+     run closes, or `imported`) and a per-file sequence number.
+   - Within a schema version, fields are only added. Readers ignore
+     unknown fields.
+   - Removing a field or changing its meaning bumps `<n>`. A reader
+     supports `<n>` and `<n-1>`, and a file can mix the two after an
+     upgrade.
+   - Old lines are never rewritten to a new schema, except by rotation.
+     Rotation copies lines verbatim.
+   - To define: the full field list per event, the id format, and
+     which fields are required.
+2. **Append and flush semantics.**
+   - One event is one complete line ending in `\n`, written with a
+     single write call on a file opened for append.
+   - A `finished` or `closed` line is followed by fsync. That line is
+     the durability point. `started` lines are not synced.
+   - To define:
+     - the maximum line size, with longer fields truncated before
+       serialization;
+     - whether the directory is synced on file creation;
+     - Windows append semantics.
+3. **Concurrent writers.**
+   - Only a holder of the per-application state lock writes, and
+     every writing command takes that lock.
+   - Readers (`status`, `doctor`) read without the lock and must
+     tolerate a partial last line.
+   - A test asserts that no write path runs without the lock.
+   - To define: what a reader shows while a run is in progress.
+4. **Interrupted writes and malformed records.**
+   - A last line without `\n`, or one that does not parse, is a torn
+     write. Readers skip it with a warning.
+   - The next writer, holding the lock, first truncates the file back
+     to the last `\n`. It records the number of truncated bytes in its
+     own `started` line.
+   - A malformed line in the middle is skipped and counted, and
+     `doctor` reports the count. It is never fatal.
+   - A `started` line with no `finished` line while the lock is free
+     is closed as `interrupted` (above).
+5. **Rotation and retention.**
+   - The cap is per application (1000 lines proposed).
+   - Rotation runs under the lock: write a temp file, fsync it, rename
+     it over the original, fsync the directory.
+   - The newest entry of each kind is always kept.
+   - To define:
+     - whether rotated-out lines are kept in one archive file or
+       dropped;
+     - whether there is also a byte cap;
+     - that rotation never splits a `started`/`finished` pair.
+6. **Corruption handling.**
+   - An unreadable or non-UTF-8 file makes the command warn and run
+     anyway. History is never a precondition for a backup.
+   - A missing file is "no history". `status` then reports health as
+     unknown, never OK.
+   - To define:
+     - whether `doctor` offers a repair (rename the bad file aside, then
+       start a new one);
+     - the exit code when history cannot be written. D-9 lists none
+       today.
+7. **Redaction invariants.**
+   - No secret value appears in history, ever. `message` passes the
+     2.0.1 redaction, and URLs are credential-redacted.
+   - No environment, no raw restic stderr, and hook output only after
+     redaction and truncation.
+   - The leak test runs every failure path and greps history for each
+     secret.
+   - A schema test rejects field names that suggest secrets.
+
+Phase 1 history work starts only when these seven are written into
+this section as decisions, with their tests named.
 
 **Definition of Done.** Every command that changes or verifies
 anything writes history. `status` reads it. Leak test green. The
@@ -309,6 +390,25 @@ retention. `restic copy` is the alternative for "the same snapshot,
 twice". It is designed here only so that D-4's schema leaves room for
 it: `destinations: [name]` defaults to the single storage.
 
+*Owner decision 2026-12-24: it stays optional.* It is promoted to core
+only when all of the following hold:
+- **A concrete requirement.** There is a user need for 3-2-1 inside one
+  Vaultline run that a second config or `restic copy` on a timer
+  cannot meet, stated as a scenario.
+- **The base model is done.** Single-destination policies (D-4) are
+  implemented, and their dry-run-equals-apply test is green.
+- **History and health can represent it.** History (D-2) and health
+  (D-7) represent a per-destination outcome, where one destination
+  failing is `partial` (exit 3). The schema reserves the destination
+  field from the start.
+- **Credentials.** The credential design (D-6) handles one secret per
+  destination, with the exactly-one-source rule.
+- **Retention.** Retention per destination is defined and has golden
+  tests.
+- **A CI proof.** A test with two real repositories (local plus the
+  SFTP loopback) shows that a failure in one destination leaves the
+  other's snapshot and retention intact.
+
 ---
 
 ## D-5 Bounded execution: timeouts, cancellation, retries, hooks
@@ -358,9 +458,20 @@ storage errors fail a run outright. Generated units have no
 
 **Failure modes.**
 - A child that ignores SIGTERM is killed after the grace period and
-  recorded as such.
-- A timeout during the restic backup: restic leaves a lock, so the next
-  run's stale-lock handling (ADR-012) applies.
+  recorded as such. Probed: restic ≥ 0.17 blocked on stdin acknowledges
+  SIGTERM ("cleaning up") but never exits, so the kill after the grace
+  period is required ([probes §2](probes/RESTIC-PROBES.md)).
+- Cancellation order for a piped dump: close or kill the producer of
+  restic's stdin first, then signal restic, then wait the grace period,
+  then kill. Whether closing stdin alone lets restic exit cleanly is
+  unprobed. It is a Phase 3 test.
+- A timeout during the restic backup:
+  - restic ≥ 0.17 cancels, removes its lock and writes no snapshot.
+    The repository passes `check`, which was probed on 0.17.1, 0.18.1
+    and 0.20.0.
+  - After a kill, the next run's stale-lock handling (ADR-012) applies.
+    A kill during the probed stdin wait left no lock, because restic
+    had already removed it.
 - A post hook that fails does not change a successful backup's
   outcome. It is recorded as a separate failure.
 
@@ -618,8 +729,20 @@ must exist before any recovery code changes:**
 **Performance.** The preview is a dry-run restore: it reads metadata
 only, not pack data.
 
-**Testing.** The table above, plus preview tests against 0.17.1 and
-0.20 output (the open probe), and a drill-record test.
+**Testing.** The table above, plus preview tests against the
+recorded 0.17.1 and 0.20.0 output, and a drill-record test.
+
+**Probe findings that constrain the preview**
+([probes §4](probes/RESTIC-PROBES.md)):
+- `--dry-run` exists from 0.17 and needs `-vv` for per-item lines.
+- It does not create the target.
+- Its actions (`restored`, `updated`, `unchanged`, `deleted`) match the
+  real run.
+- Count from the `verbose_status` lines. The `deleted` item path
+  changed form between 0.18.1 and 0.20.0, and only 0.20.0 has
+  `files_deleted` in its summary.
+- "Overwrite" means `action: updated`. Directories are always reported
+  as `restored`, even when they exist.
 
 **Migration.** `--dry-run` keeps working as an alias. The default is
 unchanged.
@@ -680,8 +803,19 @@ because restic 0.16.4 has no exit codes for them.
   - checked once per run via `restic version`, and in `doctor`;
   - below it, the run fails with exit 8, naming the upgrade path (the
     official static binary or `restic self-update`);
-  - classification uses restic's exit codes 3, 10, 11, 12 and 130.
-    The `exit_error` JSON (0.18+) adds detail when it is present;
+  - classification uses restic's exit codes 3, 10, 11 and 12. The
+    `exit_error` JSON (0.18+) adds detail when it is present;
+  - **interruption is Vaultline's own knowledge, not restic's exit
+    code.** Probed: a SIGTERM'd restic exits 1 ("context canceled") on
+    0.17.1 and 0.18.1, and 130 only on 0.20.0
+    ([probes §1](probes/RESTIC-PROBES.md)). Exit 130 from restic is
+    supporting evidence, never the only evidence;
+  - `forget <ids>` prints nothing on stdout, even with `--json`, on
+    every probed version. Unknown ids are ignored with exit 0 up to
+    0.18.1, and on 0.20.0 the whole command fails with exit 1 and
+    forgets nothing ([probes §3](probes/RESTIC-PROBES.md)). The result
+    is therefore taken from a fresh `snapshots --json`, never from
+    `forget`'s exit code or output;
   - message text is only displayed, never parsed for control flow;
   - the 0.16.4 classifier stays on `release/2.0.x`.
 - **Compatibility policy (3.x):**
