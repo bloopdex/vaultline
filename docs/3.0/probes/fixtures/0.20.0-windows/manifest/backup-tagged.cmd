@@ -1,0 +1,1 @@
+restic backup --json --tag vaultline --tag vl-manifest=/C/Users/user/AppData/Local/Temp/tmp.VwtwOOqZCw/stage.PLXJYr/.vaultline/manifest.json C:\Users\user\AppData\Local\Temp\tmp.VwtwOOqZCw\data C:\Users\user\AppData\Local\Temp\tmp.VwtwOOqZCw\stage.PLXJYr

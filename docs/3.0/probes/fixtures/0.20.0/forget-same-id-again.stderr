@@ -1,0 +1,3 @@
+Load(<snapshot/069af2df56>, 0, 0) failed: open /tmp/tmp.XWFhUJ1YNI/forget/snapshots/069af2df56c38273ed48d0fdea73f9fe7282c13ab67b1b14fa0f9105f51bf669: no such file or directory
+Load(<snapshot/069af2df56>, 0, 0) failed: open /tmp/tmp.XWFhUJ1YNI/forget/snapshots/069af2df56c38273ed48d0fdea73f9fe7282c13ab67b1b14fa0f9105f51bf669: no such file or directory
+{"message_type":"exit_error","code":1,"message":"failed to load snapshot 069af2df: open /tmp/tmp.XWFhUJ1YNI/forget/snapshots/069af2df56c38273ed48d0fdea73f9fe7282c13ab67b1b14fa0f9105f51bf669: no such file or directory"}
