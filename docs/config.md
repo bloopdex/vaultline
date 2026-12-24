@@ -18,23 +18,28 @@ ADR-003). The configuration format is **YAML** (ADR-010).
   format had), and every semantic failure is reported at once.
 - The file may not exceed 10 MiB (the hardening limit, enforced before
   parsing by every command).
+- **Versions.** A file starting with `version: 2` is the Vaultline 3
+  format, with named [policies](policies.md). A file with no `version`
+  (or `version: 1`) is the 2.x format: Vaultline 3 reads it unchanged,
+  as one policy named `default`, and prints a warning on every run that
+  names `vaultline config migrate`. See [Versions](#versions) below.
 
 The annotated example (a full-shape definition; `vaultline init` writes
 a smaller template with the same rules — the template is re-validated at
 write time):
 
 ```yaml
+version: 2                       # the format; absent means version 1 (2.x)
 application:
   name: "thornwa"                # the application-name rule, below
   description: "What this application is"
-  # schedule: "30 2 * * *"       # backup schedule: 5-field cron
-  #                                (minute hour day-of-month month day-of-week)
 
   # --- sources -----------------------------------------------------------
   sources:
     files:
       - name: uploads            # unique among all sources
         paths: ["/srv/thornwa/uploads"]
+        # policy: nightly        # optional: the policy (default_policy otherwise)
         excludes: ["**/*.tmp"]       # relative patterns apply under
                                      # THIS source's paths only
         # quiesce: { command: sync, args: [] }   # optional, shell-free argv
@@ -126,22 +131,29 @@ application:
   #   Needs the rclone binary (PATH or VAULTLINE_RCLONE_BIN). Passive
   #   mode only. key_file/known_hosts are rejected on ftp (SSH-only).
 
-  # --- retention ---------------------------------------------------------
-  retention:
-    keep_last: 14                # at least one count must be non-zero
-    keep_daily: 7
-    keep_weekly: 4
-    keep_monthly: 6
-    keep_yearly: 1
-
-  # --- verification (ADR-003) ---------------------------------------------
-  verification:
-    level: 3                     # 1..=6, the levels L1..L6
-    # schedule: "0 3 * * 1"      # verification schedule: 5-field cron
-    # app_checks:                # executable checks (ADR-006)
-    #   - name: pg-integrity
-    #     command: psql          # shell-free argv — never a shell string
-    #     args: ["-c", "SELECT 1"]
+  # --- policies (docs/policies.md) ----------------------------------------
+  # default_policy: nightly      # optional: defaults to the first policy
+  policies:
+    - name: nightly              # the application-name rule; unique
+      # schedule: "30 2 * * *"   # backup schedule: 5-field cron
+      #                            (minute hour day-of-month month day-of-week)
+      retention:
+        keep_last: 14            # at least one count must be non-zero
+        keep_daily: 7
+        keep_weekly: 4
+        keep_monthly: 6
+        keep_yearly: 1
+      verification:              # ADR-003
+        level: 3                 # 1..=6, the levels L1..L6
+        # schedule: "0 3 * * 1"  # verification schedule: 5-field cron
+        # app_checks:            # executable checks (ADR-006)
+        #   - name: pg-integrity
+        #     command: psql      # shell-free argv — never a shell string
+        #     args: ["-c", "SELECT 1"]
+    # - name: hourly             # a second policy; components join it
+    #   schedule: "0 * * * *"    # with `policy: hourly`
+    #   retention: { keep_last: 48 }
+    #   verification: { level: 2 }
 
   # rehearsal:                   # REQUIRED when level = 6 (the L6
   #   target: /srv/rehearsal     # recovery rehearsal's scratch root)
@@ -161,6 +173,28 @@ application:
     #                            # components only (/srv/app never
     #                            # matches /srv/application)
 ```
+
+In a version 1 file, `schedule`, `retention` and `verification` sit
+directly under `application` (the 2.x layout); `policies`,
+`default_policy` and component `policy:` fields are refused there.
+
+## Versions
+
+| `version` | Format | Read by |
+|---|---|---|
+| absent or `1` | 2.x: `schedule`, `retention`, `verification` under `application` | 2.x and 3.x (3.x reads it as one policy, `default`, and warns) |
+| `2` | 3.0: named `policies` | 3.x only. 2.x refuses it (`version` is an unknown field there) |
+| `3` or higher | not defined | refused, naming the version |
+
+- Version 1 is read throughout 3.x. Removing it is a 4.0 decision.
+- `vaultline config migrate --config <file>` converts a version 1 file.
+  It previews by default (the document and a line diff, nothing
+  written), `--check` exits 0 when the conversion is lossless and 2
+  otherwise, and `--write` keeps the original as `<file>.v1.bak` and
+  replaces the file atomically. The converted document is generated,
+  so **comments are not carried over**. See the
+  [migration guide](migration-3.0.md).
+- `vaultline init` writes version 2.
 
 ## Secrets
 
@@ -240,11 +274,24 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
 - volumes: `capture = "pause-first"` requires `container` (and rejects
   it otherwise); `capture = "sidecar"` alone accepts `image` (rejected
   otherwise; the default is `alpine`)
-- retention: at least one keep count non-zero (an all-zero policy would
-  delete everything on the first prune)
-- verification level 1–6
-- schedules: `application.schedule` and `application.verification.schedule`
-  are 5-field cron expressions (minute hour day-of-month month
+- version: absent, `1` or `2`; anything newer is refused, naming the
+  version
+- version 2: at least one policy; policy names follow the
+  application-name rule and are unique; `default_policy`, when given,
+  names a declared policy; every component `policy:` names a declared
+  policy; every policy has at least one source, database or volume;
+  `schedule`, `retention` and `verification` directly under
+  `application` are refused
+- version 1: `retention` and `verification` are required; `policies`,
+  `default_policy` and component `policy:` are refused, naming
+  `version: 2`
+- retention (per policy): at least one keep count non-zero (an all-zero
+  policy would delete everything on the first prune)
+- verification level 1–6 (per policy; errors name the policy's path,
+  such as `application.policies[1].verification.level`)
+- schedules: each policy's `schedule` and `verification.schedule` (in
+  version 1, `application.schedule` and
+  `application.verification.schedule`) are 5-field cron expressions (minute hour day-of-month month
   day-of-week). Rejected: a different field count, invalid syntax, and
   both day fields restricted at once — the evaluation semantics differ
   between cron implementations (the engine ANDs them; systemd timers OR

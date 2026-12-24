@@ -19,6 +19,10 @@ The documentation tree, organized by concern.
   the validation rules, and the annotated example
 - [cli.md](cli.md) — commands, the exit-code contract, logging and output
   contracts
+- [policies.md](policies.md) — named policies: per-component schedules,
+  retention and verification
+- [migration-3.0.md](migration-3.0.md) — upgrading from 2.x: restic,
+  `config migrate`, rollback
 
 ## Quality & operations
 

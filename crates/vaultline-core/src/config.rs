@@ -17,11 +17,14 @@ use serde::Deserialize;
 
 use crate::error::{ErrorKind, Result, ValidationError, VaultlineError, Warning};
 use crate::model::{
-    Application, CaptureSemantics, ConfigRef, ConsistencyStrategy, Database, DatabaseConnection,
-    DatabaseType, DumpFormat, FileSource, FtpTls, GitCapture, GitSource, Quiesce, RestoreProcedure,
-    RestoreStep, RetentionPolicy, Source, SourceKind, StorageKind, StorageTarget,
-    VerificationLevel, VerificationPolicy, Volume,
+    Application, CaptureSemantics, ConfigRef, ConsistencyStrategy, DEFAULT_POLICY, Database,
+    DatabaseConnection, DatabaseType, DumpFormat, FileSource, FtpTls, GitCapture, GitSource,
+    Policy, Quiesce, RestoreProcedure, RestoreStep, RetentionPolicy, Source, SourceKind,
+    StorageKind, StorageTarget, VerificationLevel, VerificationPolicy, Volume, component_key,
 };
+
+/// The newest configuration version this build reads (DECISIONS §5).
+pub const CONFIG_VERSION: u32 = 2;
 
 // ---------------------------------------------------------------------------
 // Wire types (the YAML shape)
@@ -30,6 +33,9 @@ use crate::model::{
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
+    /// Absent in a 2.x (version 1) file.
+    #[serde(default)]
+    pub version: Option<u32>,
     pub application: WireApplication,
 }
 
@@ -50,12 +56,33 @@ pub struct WireApplication {
     #[serde(default)]
     pub volumes: Vec<WireVolume>,
     pub storage: WireStorage,
-    pub retention: WireRetention,
-    pub verification: WireVerification,
+    /// Version 1 only: the single policy's retention.
+    #[serde(default)]
+    pub retention: Option<WireRetention>,
+    /// Version 1 only: the single policy's verification.
+    #[serde(default)]
+    pub verification: Option<WireVerification>,
+    /// Version 2: the named policies, in run order.
+    #[serde(default)]
+    pub policies: Vec<WirePolicy>,
+    /// Version 2: the policy of components that name none. Defaults to
+    /// the first declared policy.
+    #[serde(default)]
+    pub default_policy: Option<String>,
     #[serde(default)]
     pub rehearsal: Option<WireRehearsal>,
     #[serde(default)]
     pub restore: WireRestore,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WirePolicy {
+    pub name: String,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    pub retention: WireRetention,
+    pub verification: WireVerification,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -78,6 +105,10 @@ pub struct WireFileSource {
     pub excludes: Vec<String>,
     #[serde(default)]
     pub quiesce: Option<WireQuiesce>,
+    /// The policy this component belongs to (version 2 only). Absent:
+    /// the application's default policy.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +126,10 @@ pub struct WireGitSource {
     pub remote: String,
     pub reference: String,
     pub capture: WireGitCapture,
+    /// The policy this component belongs to (version 2 only). Absent:
+    /// the application's default policy.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +146,10 @@ pub struct WireConfigRef {
     pub path: String,
     #[serde(default)]
     pub note: Option<String>,
+    /// The policy this component belongs to (version 2 only). Absent:
+    /// the application's default policy.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +162,10 @@ pub struct WireDatabase {
     #[serde(default)]
     pub path: Option<String>,
     pub consistency: WireConsistency,
+    /// The policy this component belongs to (version 2 only). Absent:
+    /// the application's default policy.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +210,10 @@ pub struct WireVolume {
     /// `alpine` when absent.
     #[serde(default)]
     pub image: Option<String>,
+    /// The policy this component belongs to (version 2 only). Absent:
+    /// the application's default policy.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +375,8 @@ pub fn parse_str(contents: &str) -> Result<ConfigFile> {
 /// [`Application`] (errors empty) or the full aggregated failure report.
 #[derive(Debug)]
 pub struct ValidationOutcome {
+    /// The configuration version (1 when the file names none).
+    pub version: u32,
     pub application: Option<Application>,
     pub errors: Vec<ValidationError>,
     pub warnings: Vec<Warning>,
@@ -358,6 +407,21 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         .for_each(|e| errors.push(e));
 
     let app = &config.application;
+
+    // The version (DECISIONS §5): absent is 1, the 2.x format.
+    let version = config.version.unwrap_or(1);
+    if version == 0 || version > CONFIG_VERSION {
+        errors.push(ValidationError::new(
+            "version",
+            if version > CONFIG_VERSION {
+                format!(
+                    "version {version} is newer than this Vaultline reads (1 and {CONFIG_VERSION}) — upgrade Vaultline"
+                )
+            } else {
+                format!("version {version} does not exist (the versions are 1 and {CONFIG_VERSION})")
+            },
+        ));
+    }
 
     // Capture targets: an application with nothing to back up is a mistake.
     let source_count =
@@ -729,98 +793,132 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         }
     }
 
-    // Retention: an all-zero policy would delete everything on the first
-    // prune — refuse it at configuration time.
-    let retention = RetentionPolicy {
-        keep_last: app.retention.keep_last,
-        keep_daily: app.retention.keep_daily,
-        keep_weekly: app.retention.keep_weekly,
-        keep_monthly: app.retention.keep_monthly,
-        keep_yearly: app.retention.keep_yearly,
-    };
-    if !retention.keeps_anything() {
-        errors.push(ValidationError::new(
-            "application.retention",
-            "at least one keep count must be non-zero (an all-zero policy would delete everything)",
-        ));
-    }
-
-    // Schedules (Phase 5): both crons are validated now — they execute
-    // through `schedule run` and the generated systemd timers. A cron the
-    // crate accepts but OnCalendar cannot express still schedules fine
-    // under `schedule run`; timer generation will refuse it — warned here
-    // so systemd hosts learn at validate time.
-    if let Some(schedule) = &app.schedule {
-        match crate::cron::parse_schedule(schedule) {
-            Err(message) => errors.push(ValidationError::new("application.schedule", message)),
-            Ok(_) => {
-                if let Err(message) = crate::cron::to_on_calendar(schedule) {
-                    warnings.push(Warning::new(format!(
-                        "application.schedule: {message} (vaultline timer generate will refuse it; vaultline schedule run still works)"
-                    )));
-                }
+    // Policies (D-4). A version 1 file has one implicit policy, `default`,
+    // made of its top-level schedule, retention and verification.
+    let mut inputs: Vec<PolicyInput> = Vec::new();
+    let mut component_policies = std::collections::BTreeMap::new();
+    let mut default_policy = DEFAULT_POLICY.to_string();
+    let components = component_refs(app);
+    if version >= 2 {
+        for (field, present) in [
+            ("schedule", app.schedule.is_some()),
+            ("retention", app.retention.is_some()),
+            ("verification", app.verification.is_some()),
+        ] {
+            if present {
+                errors.push(ValidationError::new(
+                    format!("application.{field}"),
+                    "is not allowed in a version 2 configuration — declare it in a policy under application.policies",
+                ));
             }
         }
-    }
-    if let Some(schedule) = &app.verification.schedule {
-        match crate::cron::parse_schedule(schedule) {
-            Err(message) => errors.push(ValidationError::new(
-                "application.verification.schedule",
-                message,
-            )),
-            Ok(_) => {
-                if let Err(message) = crate::cron::to_on_calendar(schedule) {
-                    warnings.push(Warning::new(format!(
-                        "application.verification.schedule: {message} (vaultline timer generate will refuse it; vaultline schedule run still works)"
-                    )));
-                }
+        if app.policies.is_empty() {
+            errors.push(ValidationError::new(
+                "application.policies",
+                "a version 2 configuration declares at least one policy",
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        for (i, policy) in app.policies.iter().enumerate() {
+            let base = format!("application.policies[{i}]");
+            if !is_valid_name(&policy.name) {
+                errors.push(ValidationError::new(
+                    format!("{base}.name"),
+                    "must be 1-63 characters, lowercase alphanumerics and dashes, starting and ending with an alphanumeric",
+                ));
+            } else if !names.insert(policy.name.as_str()) {
+                errors.push(ValidationError::new(
+                    format!("{base}.name"),
+                    format!("duplicate policy name \"{}\"", policy.name),
+                ));
+            }
+            inputs.push(PolicyInput {
+                name: policy.name.clone(),
+                base,
+                schedule: policy.schedule.as_ref(),
+                retention: &policy.retention,
+                verification: &policy.verification,
+            });
+        }
+        if let Some(name) = app
+            .default_policy
+            .as_ref()
+            .or(app.policies.first().map(|p| &p.name))
+        {
+            default_policy = name.clone();
+        }
+        if app.default_policy.is_some() && !names.contains(default_policy.as_str()) {
+            errors.push(ValidationError::new(
+                "application.default_policy",
+                format!("names no declared policy \"{default_policy}\""),
+            ));
+        }
+        let mut used = std::collections::HashSet::new();
+        for component in &components {
+            let policy = component.policy.unwrap_or(&default_policy);
+            if component.policy.is_some() && !names.contains(policy.as_str()) {
+                errors.push(ValidationError::new(
+                    component.path.clone(),
+                    format!("names no declared policy \"{policy}\""),
+                ));
+            }
+            used.insert(policy.clone());
+            if *policy != default_policy {
+                component_policies.insert(
+                    component_key(component.kind, component.name),
+                    policy.clone(),
+                );
             }
         }
+        for (i, policy) in app.policies.iter().enumerate() {
+            if !used.contains(&policy.name) {
+                errors.push(ValidationError::new(
+                    format!("application.policies[{i}]"),
+                    format!(
+                        "policy \"{}\" has no sources, databases or volumes — assign one with `policy: {}`, or remove the policy",
+                        policy.name, policy.name
+                    ),
+                ));
+            }
+        }
+    } else {
+        let needs_v2 =
+            "requires `version: 2` (run `vaultline config migrate` to convert this file)";
+        if !app.policies.is_empty() {
+            errors.push(ValidationError::new("application.policies", needs_v2));
+        }
+        if app.default_policy.is_some() {
+            errors.push(ValidationError::new("application.default_policy", needs_v2));
+        }
+        for component in components.iter().filter(|c| c.policy.is_some()) {
+            errors.push(ValidationError::new(component.path.clone(), needs_v2));
+        }
+        for (field, present) in [
+            ("retention", app.retention.is_some()),
+            ("verification", app.verification.is_some()),
+        ] {
+            if !present {
+                errors.push(ValidationError::new(
+                    format!("application.{field}"),
+                    "is required",
+                ));
+            }
+        }
+        if let (Some(retention), Some(verification)) = (&app.retention, &app.verification) {
+            inputs.push(PolicyInput {
+                name: DEFAULT_POLICY.to_string(),
+                base: "application".to_string(),
+                schedule: app.schedule.as_ref(),
+                retention,
+                verification,
+            });
+        }
     }
+    let policies: Vec<Option<Policy>> = inputs
+        .iter()
+        .map(|input| validate_policy(input, app.rehearsal.is_some(), &mut errors, &mut warnings))
+        .collect();
 
-    // Verification: the level range; app checks execute in the L6
-    // rehearsal (ADR-006).
-    let level = match VerificationLevel::from_number(app.verification.level) {
-        Some(level) => Some(level),
-        None => {
-            errors.push(ValidationError::new(
-                "application.verification.level",
-                "must be between 1 and 6 (L1..L6)",
-            ));
-            None
-        }
-    };
-    // App checks (ADR-006): executable, shell-free; unique names.
-    let mut check_names = std::collections::HashSet::new();
-    for (i, check) in app.verification.app_checks.iter().enumerate() {
-        let base = format!("application.verification.app_checks[{i}]");
-        if check.name.is_empty() {
-            errors.push(ValidationError::new(
-                format!("{base}.name"),
-                "must not be empty",
-            ));
-        } else if !check_names.insert(check.name.clone()) {
-            errors.push(ValidationError::new(
-                format!("{base}.name"),
-                format!("duplicate app check name \"{}\"", check.name),
-            ));
-        }
-        if check.command.is_empty() {
-            errors.push(ValidationError::new(
-                format!("{base}.command"),
-                "must not be empty",
-            ));
-        }
-    }
-
-    // L6 requires a rehearsal root: the full recovery rehearsal needs a
-    // scratch destination the definition declares as such.
-    if level == Some(VerificationLevel::L6) && app.rehearsal.is_none() {
-        errors.push(ValidationError::new(
-            "application.rehearsal",
-            "verification level L6 requires application.rehearsal.target — the scratch root the full recovery rehearsal restores into",
-        ));
-    }
     if let Some(rehearsal) = &app.rehearsal
         && rehearsal.target.trim().is_empty()
     {
@@ -918,18 +1016,296 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
     let application = if errors.is_empty() {
         Some(convert(
             &config.application,
-            retention,
-            level.expect("validated"),
+            policies
+                .into_iter()
+                .map(|p| p.expect("validated"))
+                .collect(),
+            default_policy,
+            component_policies,
         ))
     } else {
         None
     };
 
     ValidationOutcome {
+        version,
         application,
         errors,
         warnings,
     }
+}
+
+/// The warning every run prints for a version 1 file (DECISIONS §5).
+pub fn v1_warning(path: &Path) -> String {
+    format!(
+        "{} is a version 1 (Vaultline 2.x) configuration: Vaultline 3 reads it unchanged, as one policy named \"default\". Run `vaultline config migrate --config {}` to convert it to version 2",
+        path.display(),
+        path.display()
+    )
+}
+
+/// One policy's settings as written, before validation.
+struct PolicyInput<'a> {
+    name: String,
+    /// The path prefix for diagnostics: `application` (version 1) or
+    /// `application.policies[i]`.
+    base: String,
+    schedule: Option<&'a String>,
+    retention: &'a WireRetention,
+    verification: &'a WireVerification,
+}
+
+/// A component that can name a policy.
+struct ComponentRef<'a> {
+    kind: &'static str,
+    name: &'a str,
+    policy: Option<&'a String>,
+    path: String,
+}
+
+fn component_refs(app: &WireApplication) -> Vec<ComponentRef<'_>> {
+    let mut refs = Vec::new();
+    for (i, s) in app.sources.files.iter().enumerate() {
+        refs.push(ComponentRef {
+            kind: "source",
+            name: &s.name,
+            policy: s.policy.as_ref(),
+            path: format!("application.sources.files[{i}].policy"),
+        });
+    }
+    for (i, s) in app.sources.git.iter().enumerate() {
+        refs.push(ComponentRef {
+            kind: "source",
+            name: &s.name,
+            policy: s.policy.as_ref(),
+            path: format!("application.sources.git[{i}].policy"),
+        });
+    }
+    for (i, s) in app.sources.config_refs.iter().enumerate() {
+        refs.push(ComponentRef {
+            kind: "source",
+            name: &s.name,
+            policy: s.policy.as_ref(),
+            path: format!("application.sources.config_refs[{i}].policy"),
+        });
+    }
+    for (i, d) in app.databases.iter().enumerate() {
+        refs.push(ComponentRef {
+            kind: "database",
+            name: &d.name,
+            policy: d.policy.as_ref(),
+            path: format!("application.databases[{i}].policy"),
+        });
+    }
+    for (i, v) in app.volumes.iter().enumerate() {
+        refs.push(ComponentRef {
+            kind: "volume",
+            name: &v.name,
+            policy: v.policy.as_ref(),
+            path: format!("application.volumes[{i}].policy"),
+        });
+    }
+    refs
+}
+
+/// Validate one policy: retention keeps something, the crons parse, the
+/// level is L1-L6, app checks are well-formed, and L6 has a rehearsal
+/// root. `None` when anything is invalid (the errors say what).
+fn validate_policy(
+    input: &PolicyInput,
+    has_rehearsal: bool,
+    errors: &mut Vec<ValidationError>,
+    warnings: &mut Vec<Warning>,
+) -> Option<Policy> {
+    let before = errors.len();
+    let base = &input.base;
+    // Retention: an all-zero policy would delete everything on the first
+    // prune — refuse it at configuration time.
+    let retention = RetentionPolicy {
+        keep_last: input.retention.keep_last,
+        keep_daily: input.retention.keep_daily,
+        keep_weekly: input.retention.keep_weekly,
+        keep_monthly: input.retention.keep_monthly,
+        keep_yearly: input.retention.keep_yearly,
+    };
+    if !retention.keeps_anything() {
+        errors.push(ValidationError::new(
+            format!("{base}.retention"),
+            "at least one keep count must be non-zero (an all-zero policy would delete everything)",
+        ));
+    }
+
+    // Schedules: both crons execute through `schedule run` and the
+    // generated systemd timers. A cron the crate accepts but OnCalendar
+    // cannot express still schedules fine under `schedule run`; timer
+    // generation will refuse it — warned here so systemd hosts learn at
+    // validate time.
+    for (path, schedule) in [
+        (format!("{base}.schedule"), input.schedule),
+        (
+            format!("{base}.verification.schedule"),
+            input.verification.schedule.as_ref(),
+        ),
+    ] {
+        if let Some(schedule) = schedule {
+            match crate::cron::parse_schedule(schedule) {
+                Err(message) => errors.push(ValidationError::new(path, message)),
+                Ok(_) => {
+                    if let Err(message) = crate::cron::to_on_calendar(schedule) {
+                        warnings.push(Warning::new(format!(
+                            "{path}: {message} (vaultline timer generate will refuse it; vaultline schedule run still works)"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    // Verification: the level range; app checks execute in the L6
+    // rehearsal (ADR-006).
+    let level = VerificationLevel::from_number(input.verification.level);
+    if level.is_none() {
+        errors.push(ValidationError::new(
+            format!("{base}.verification.level"),
+            "must be between 1 and 6 (L1..L6)",
+        ));
+    }
+    // App checks (ADR-006): executable, shell-free; unique names.
+    let mut check_names = std::collections::HashSet::new();
+    for (i, check) in input.verification.app_checks.iter().enumerate() {
+        let path = format!("{base}.verification.app_checks[{i}]");
+        if check.name.is_empty() {
+            errors.push(ValidationError::new(
+                format!("{path}.name"),
+                "must not be empty",
+            ));
+        } else if !check_names.insert(check.name.clone()) {
+            errors.push(ValidationError::new(
+                format!("{path}.name"),
+                format!("duplicate app check name \"{}\"", check.name),
+            ));
+        }
+        if check.command.is_empty() {
+            errors.push(ValidationError::new(
+                format!("{path}.command"),
+                "must not be empty",
+            ));
+        }
+    }
+
+    // L6 requires a rehearsal root: the full recovery rehearsal needs a
+    // scratch destination the definition declares as such.
+    if level == Some(VerificationLevel::L6) && !has_rehearsal {
+        errors.push(ValidationError::new(
+            "application.rehearsal",
+            "verification level L6 requires application.rehearsal.target — the scratch root the full recovery rehearsal restores into",
+        ));
+    }
+    if errors.len() > before {
+        return None;
+    }
+    Some(Policy {
+        name: input.name.clone(),
+        schedule: input.schedule.cloned(),
+        retention,
+        verification: VerificationPolicy {
+            level: level.expect("checked above"),
+            schedule: input.verification.schedule.clone(),
+            app_checks: input
+                .verification
+                .app_checks
+                .iter()
+                .map(|check| crate::model::AppCheck {
+                    name: check.name.clone(),
+                    command: check.command.clone(),
+                    args: check.args.clone(),
+                })
+                .collect(),
+        },
+    })
+}
+
+/// The result of [`migrate`].
+#[derive(Debug, PartialEq)]
+pub enum Migration {
+    /// The file is already the current version: nothing to do.
+    Current,
+    /// The version 2 document, which loads to the same [`Application`].
+    Migrated(String),
+}
+
+/// Convert a version 1 document to version 2 (DECISIONS §5): the
+/// top-level `schedule`, `retention` and `verification` become one policy
+/// named `default`, placed where `retention` was, and `version: 2` is
+/// added. Comments are not kept: the document is generated. The input
+/// must be valid, and the result is checked to load to exactly the same
+/// application, or migration refuses.
+pub fn migrate(contents: &str) -> Result<Migration> {
+    let outcome = validate(parse_str(contents)?);
+    let Some(before) = outcome.application else {
+        let report: Vec<String> = outcome.errors.iter().map(|e| e.to_string()).collect();
+        return Err(VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "the configuration is invalid; fix it before migrating:\n{}",
+                report.join("\n")
+            ),
+        ));
+    };
+    if outcome.version == CONFIG_VERSION {
+        return Ok(Migration::Current);
+    }
+    let refuse =
+        |what: &str| VaultlineError::new(ErrorKind::Config, format!("cannot migrate: {what}"));
+    let noyalib::Value::Mapping(root) =
+        noyalib::from_str::<noyalib::Value>(contents).map_err(|e| refuse(&e.to_string()))?
+    else {
+        return Err(refuse("the document is not a mapping"));
+    };
+    let mut root = root.into_inner();
+    let Some(noyalib::Value::Mapping(app)) = root.get_mut("application") else {
+        return Err(refuse("application is not a mapping"));
+    };
+    let mut fields = app.clone().into_inner();
+    let mut policy = noyalib::Mapping::new();
+    policy.insert("name", noyalib::Value::String(DEFAULT_POLICY.to_string()));
+    let mut at = None;
+    for key in ["schedule", "retention", "verification"] {
+        if let Some((index, _, value)) = fields.shift_remove_full(key) {
+            if key == "retention" || at.is_none() {
+                at = Some(index);
+            }
+            policy.insert(key, value);
+        }
+    }
+    let at = at
+        .expect("validated: version 1 has retention")
+        .min(fields.len());
+    fields.shift_insert(
+        at,
+        "policies".to_string(),
+        noyalib::Value::Sequence(vec![noyalib::Value::Mapping(policy)]),
+    );
+    *app = noyalib::Mapping::from_inner(fields);
+    root.shift_insert(
+        0,
+        "version".to_string(),
+        noyalib::Value::from(CONFIG_VERSION as i64),
+    );
+    let migrated = noyalib::to_string(&noyalib::Value::Mapping(noyalib::Mapping::from_inner(root)))
+        .map_err(|e| refuse(&e.to_string()))?;
+
+    // Lossless means: the new document loads to the same application.
+    let after = validate(parse_str(&migrated)?);
+    if after.version != CONFIG_VERSION || after.application.as_ref() != Some(&before) {
+        let first = after
+            .errors
+            .first()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "the converted document loads differently".to_string());
+        return Err(refuse(&format!("the conversion is not lossless ({first})")));
+    }
+    Ok(Migration::Migrated(migrated))
 }
 
 /// The plaintext-S3 warning: reported by `validate` and logged by every
@@ -970,7 +1346,20 @@ fn check_remote_host(host: Option<&str>, errors: &mut Vec<ValidationError>) {
 /// characters, starting and ending with an alphanumeric. Shared by
 /// configuration validation and `vaultline init --name`.
 pub fn validate_application_name(name: &str) -> std::result::Result<(), ValidationError> {
-    let valid = !name.is_empty()
+    if is_valid_name(name) {
+        Ok(())
+    } else {
+        Err(ValidationError::new(
+            "application.name",
+            "must be 1-63 characters, lowercase alphanumerics and dashes, starting and ending with an alphanumeric",
+        ))
+    }
+}
+
+/// The rule for application and policy names: they appear in tags,
+/// file names and systemd unit names.
+fn is_valid_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 63
         && name
             .chars()
@@ -982,15 +1371,7 @@ pub fn validate_application_name(name: &str) -> std::result::Result<(), Validati
         && name
             .chars()
             .last()
-            .is_some_and(|c| c.is_ascii_alphanumeric());
-    if valid {
-        Ok(())
-    } else {
-        Err(ValidationError::new(
-            "application.name",
-            "must be 1-63 characters, lowercase alphanumerics and dashes, starting and ending with an alphanumeric",
-        ))
-    }
+            .is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
 /// The configuration size limit (hardening, Phase 6): a recovery
@@ -1070,6 +1451,9 @@ pub fn load(path: &Path) -> Result<Application> {
     let parsed = parse_str(&contents)?;
     let outcome = validate(parsed);
     if outcome.is_valid() {
+        if outcome.version == 1 {
+            tracing::warn!("{}", v1_warning(path));
+        }
         Ok(outcome
             .application
             .expect("valid outcome carries the application"))
@@ -1092,9 +1476,15 @@ pub fn load(path: &Path) -> Result<Application> {
 
 fn convert(
     app: &WireApplication,
-    retention: RetentionPolicy,
-    level: VerificationLevel,
+    policies: Vec<Policy>,
+    default_policy: String,
+    component_policies: std::collections::BTreeMap<String, String>,
 ) -> Application {
+    let default = policies
+        .iter()
+        .find(|p| p.name == default_policy)
+        .cloned()
+        .expect("validated: the default policy exists");
     let mut sources = Vec::new();
     for s in &app.sources.files {
         sources.push(Source {
@@ -1213,26 +1603,13 @@ fn convert(
     Application {
         name: app.name.clone(),
         description: app.description.clone(),
-        schedule: app.schedule.clone(),
+        schedule: default.schedule,
         sources,
         databases,
         volumes,
         storage,
-        retention,
-        verification: VerificationPolicy {
-            level,
-            schedule: app.verification.schedule.clone(),
-            app_checks: app
-                .verification
-                .app_checks
-                .iter()
-                .map(|check| crate::model::AppCheck {
-                    name: check.name.clone(),
-                    command: check.command.clone(),
-                    args: check.args.clone(),
-                })
-                .collect(),
-        },
+        retention: default.retention,
+        verification: default.verification,
         rehearsal: app
             .rehearsal
             .as_ref()
@@ -1274,6 +1651,9 @@ fn convert(
                 })
                 .collect(),
         },
+        policy: default_policy,
+        policies,
+        component_policies,
     }
 }
 
@@ -2366,5 +2746,365 @@ application:
         std::fs::write(&yml, "not yaml").expect("write");
         let err = load(&yml).expect_err("yml is parsed, not refused");
         assert!(!err.to_string().contains("removed v1 TOML"), "{err}");
+    }
+
+    // --- Config v2, named policies and migration (DECISIONS §5, D-4) ---
+
+    /// A v2 file with two policies: the database hourly, everything else
+    /// nightly (the default, first declared).
+    const V2: &str = r#"
+version: 2
+application:
+  name: shop
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/shop/uploads"]
+  databases:
+    - name: main
+      kind: sqlite
+      path: /srv/shop/db.sqlite
+      consistency:
+        logical:
+          format: sql
+      policy: hourly
+  storage:
+    kind: local
+    path: /var/backups/shop
+    password_env: RESTIC_PASSWORD_SHOP
+  policies:
+    - name: nightly
+      schedule: "0 3 * * *"
+      retention: { keep_daily: 7 }
+      verification: { level: 2 }
+    - name: hourly
+      schedule: "0 * * * *"
+      retention: { keep_last: 24 }
+      verification: { level: 1 }
+  restore:
+    steps:
+      - restore_files: { source: uploads, target: /srv/shop/uploads }
+      - restore_database: { database: main }
+      - wait_healthy: { url: "http://localhost/health" }
+"#;
+
+    fn errors_of(yaml: &str) -> Vec<String> {
+        validate(parse_str(yaml).expect("parse"))
+            .errors
+            .iter()
+            .map(|e| e.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_v2_config_with_policies_converts() {
+        let outcome = validate(parse_str(V2).expect("parse"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        assert_eq!(outcome.version, 2);
+        let app = outcome.application.expect("application");
+        assert_eq!(app.policy, "nightly", "the first policy is the default");
+        assert_eq!(app.policy_names(), ["nightly", "hourly"]);
+        assert_eq!(
+            app.retention.keep_daily, 7,
+            "the top-level values are the default's"
+        );
+        assert!(app.has_policies());
+        assert_eq!(app.policy_of("database", "main"), "hourly");
+        assert_eq!(app.policy_of("source", "uploads"), "nightly");
+
+        let hourly = app.policy_view("hourly").expect("view");
+        assert_eq!(hourly.databases.len(), 1);
+        assert!(hourly.sources.is_empty());
+        assert_eq!(hourly.retention.keep_last, 24);
+        assert_eq!(hourly.schedule.as_deref(), Some("0 * * * *"));
+        assert_eq!(
+            hourly.restore.steps,
+            vec![RestoreStep::RestoreDatabase {
+                database: "main".into(),
+                target_database: None
+            }],
+            "wait_healthy stays with the default policy"
+        );
+        let nightly = app.policy_view("nightly").expect("view");
+        assert_eq!(nightly.sources.len(), 1);
+        assert!(nightly.databases.is_empty());
+        assert_eq!(nightly.restore.steps.len(), 2);
+        assert!(app.policy_view("weekly").is_none());
+        assert_eq!(app.policy_views(None).expect("views").len(), 2);
+        assert!(app.policy_views(Some("weekly")).is_err());
+    }
+
+    #[test]
+    fn default_policy_overrides_the_first_declared() {
+        let yaml = V2.replace("  policies:\n", "  default_policy: hourly\n  policies:\n");
+        // uploads now falls to hourly; nightly has no component left.
+        let errors = errors_of(&yaml);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("policy \"nightly\" has no sources")),
+            "{errors:?}"
+        );
+        let yaml = yaml.replace(
+            "        paths: [\"/srv/shop/uploads\"]\n",
+            "        paths: [\"/srv/shop/uploads\"]\n        policy: nightly\n",
+        );
+        let app = validate(parse_str(&yaml).expect("parse"))
+            .application
+            .expect("valid");
+        assert_eq!(app.policy, "hourly");
+        assert_eq!(
+            app.policy_names(),
+            ["hourly", "nightly"],
+            "the default runs first"
+        );
+    }
+
+    #[test]
+    fn policy_references_must_resolve() {
+        let errors = errors_of(&V2.replace("      policy: hourly\n", "      policy: weekly\n"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.databases[0].policy")
+                    && e.contains("no declared policy \"weekly\"")),
+            "{errors:?}"
+        );
+        let errors =
+            errors_of(&V2.replace("  policies:\n", "  default_policy: weekly\n  policies:\n"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.default_policy")),
+            "{errors:?}"
+        );
+        let errors = errors_of(&V2.replace("    - name: hourly\n", "    - name: nightly\n"));
+        assert!(
+            errors.iter().any(|e| e.contains("duplicate policy name")),
+            "{errors:?}"
+        );
+        let errors = errors_of(&V2.replace("    - name: hourly\n", "    - name: Hourly\n"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.policies[1].name")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn each_policy_is_validated_with_its_own_path() {
+        let errors = errors_of(&V2.replace(
+            "retention: { keep_last: 24 }",
+            "retention: { keep_last: 0 }",
+        ));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.policies[1].retention")),
+            "{errors:?}"
+        );
+        let errors = errors_of(&V2.replace("schedule: \"0 * * * *\"", "schedule: \"never\""));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.policies[1].schedule")),
+            "{errors:?}"
+        );
+        let errors =
+            errors_of(&V2.replace("verification: { level: 1 }", "verification: { level: 9 }"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.policies[1].verification.level")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn version_2_refuses_top_level_policy_fields_and_needs_a_policy() {
+        let yaml = V2.replace(
+            "  storage:\n",
+            "  schedule: \"0 1 * * *\"\n  retention: { keep_last: 1 }\n  storage:\n",
+        );
+        let errors = errors_of(&yaml);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.schedule") && e.contains("version 2")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.retention") && e.contains("version 2")),
+            "{errors:?}"
+        );
+        let start = V2.find("  policies:").expect("policies");
+        let end = V2.find("  restore:").expect("restore");
+        let yaml = format!("{}{}", &V2[..start], &V2[end..]).replace("      policy: hourly\n", "");
+        let errors = errors_of(&yaml);
+        assert!(
+            errors.iter().any(|e| e.contains("at least one policy")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn version_1_refuses_policies_naming_the_migration() {
+        let yaml = VALID.replace(
+            "        capture: mirror\n",
+            "        capture: mirror\n        policy: nightly\n",
+        );
+        let errors = errors_of(&yaml);
+        assert!(
+            errors.iter().any(
+                |e| e.contains("application.sources.git[0].policy") && e.contains("version: 2")
+            ),
+            "{errors:?}"
+        );
+        let yaml = VALID.replace("  retention:\n", "  default_policy: x\n  retention:\n");
+        assert!(
+            errors_of(&yaml)
+                .iter()
+                .any(|e| e.contains("application.default_policy"))
+        );
+    }
+
+    #[test]
+    fn version_1_still_requires_retention_and_verification() {
+        let start = VALID.find("  retention:").expect("retention");
+        let end = VALID.find("  verification:").expect("verification");
+        let yaml = format!("{}{}", &VALID[..start], &VALID[end..]);
+        let errors = errors_of(&yaml);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("application.retention") && e.contains("required")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn newer_versions_are_refused_naming_the_version() {
+        let errors = errors_of(&format!("version: 3\n{VALID}"));
+        assert!(
+            errors.iter().any(|e| e.contains("version 3 is newer")),
+            "{errors:?}"
+        );
+        let errors = errors_of(&format!("version: 0\n{VALID}"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("version 0 does not exist")),
+            "{errors:?}"
+        );
+        assert_eq!(
+            validate(parse_str(&format!("version: 1\n{VALID}")).expect("parse")).version,
+            1
+        );
+        assert!(validate(parse_str(&format!("version: 1\n{VALID}")).expect("parse")).is_valid());
+    }
+
+    #[test]
+    fn a_v1_config_is_one_default_policy() {
+        let app = validate(parse_str(VALID).expect("parse"))
+            .application
+            .expect("valid");
+        assert_eq!(app.policy, "default");
+        assert_eq!(app.policy_names(), ["default"]);
+        assert!(!app.has_policies());
+        let view = app.policy_view("default").expect("view");
+        assert_eq!(view.sources, app.sources);
+        assert_eq!(view.restore.steps, app.restore.steps);
+        assert_eq!(view.retention, app.retention);
+    }
+
+    #[test]
+    fn migration_round_trips_to_the_same_application() {
+        let before = validate(parse_str(VALID).expect("parse"))
+            .application
+            .expect("valid");
+        let Migration::Migrated(v2) = migrate(VALID).expect("migrates") else {
+            panic!("a v1 file migrates");
+        };
+        let outcome = validate(parse_str(&v2).expect("the migrated document parses"));
+        assert_eq!(outcome.version, 2);
+        assert_eq!(
+            outcome.application.as_ref(),
+            Some(&before),
+            "lossless:\n{v2}"
+        );
+        assert!(v2.starts_with("version: 2\n"), "{v2}");
+        let policies = v2.find("policies:").expect("policies");
+        assert!(
+            v2.find("storage:").expect("storage") < policies,
+            "placed where retention was:\n{v2}"
+        );
+        assert!(policies < v2.find("restore:").expect("restore"), "{v2}");
+        assert_eq!(
+            migrate(&v2).expect("v2"),
+            Migration::Current,
+            "migration is idempotent"
+        );
+        if std::env::var_os("VAULTLINE_PRINT_MIGRATION").is_some() {
+            println!("{v2}");
+        }
+    }
+
+    #[test]
+    fn migration_without_a_schedule_keeps_none() {
+        let yaml = VALID.replace("  schedule: \"30 2 * * *\"\n", "");
+        let before = validate(parse_str(&yaml).expect("parse"))
+            .application
+            .expect("valid");
+        let Migration::Migrated(v2) = migrate(&yaml).expect("migrates") else {
+            panic!()
+        };
+        assert_eq!(
+            validate(parse_str(&v2).expect("parse")).application,
+            Some(before)
+        );
+    }
+
+    #[test]
+    fn migration_keeps_strings_that_look_like_other_types() {
+        let yaml = VALID
+            .replace(
+                "description: \"ThornWA compose stack\"",
+                "description: \"yes\"",
+            )
+            .replace("note: \"secrets — reference only\"", "note: \"null\"")
+            .replace("path: /var/backups/thornwa", "path: \"0123\"")
+            .replace(
+                "args: [\"-c\", \"SELECT 1\"]",
+                "args: [\"1.5\", \"~\", \"#x\", \"a: b\", \"- c\", \"'q'\"]",
+            );
+        let before = validate(parse_str(&yaml).expect("parse"))
+            .application
+            .expect("valid");
+        let Migration::Migrated(v2) = migrate(&yaml).expect("migrates") else {
+            panic!()
+        };
+        assert_eq!(
+            validate(parse_str(&v2).expect("parse")).application,
+            Some(before),
+            "{v2}"
+        );
+    }
+
+    #[test]
+    fn migration_refuses_an_invalid_file() {
+        let err = migrate(
+            &VALID
+                .replace("keep_last: 14", "keep_last: 0")
+                .replace("keep_daily: 7", "keep_daily: 0")
+                .replace("keep_weekly: 4", "keep_weekly: 0")
+                .replace("keep_monthly: 6", "keep_monthly: 0")
+                .replace("keep_yearly: 1", "keep_yearly: 0"),
+        )
+        .expect_err("invalid");
+        assert!(err.to_string().contains("fix it before migrating"), "{err}");
+        assert_eq!(err.exit_code(), 2);
     }
 }

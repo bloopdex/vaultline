@@ -15,6 +15,10 @@
 //! daemon-reloads, and enables the timers — Linux only, and it never
 //! starts them (starting is an explicit `--now`).
 //!
+//! With several policies (config v2), each policy gets its own pair,
+//! `vaultline-<app>-<policy>[-verify]`, running the job with
+//! `--policy <policy>`.
+//!
 //! A definition with no schedules at all generates nothing and errors:
 //! there is nothing to schedule.
 
@@ -198,11 +202,55 @@ fn env_hint(app: &vaultline_core::model::Application) -> String {
 
 /// Build the unit pair for one job: (service contents, timer contents,
 /// timer unit name). `None` for both when the schedule is absent.
+#[cfg(test)]
 fn build_units(
     app: &vaultline_core::model::Application,
     binary: &str,
     config_path: &str,
     job: Job,
+) -> Result<Option<(String, String, String)>> {
+    build_policy_units(app, binary, config_path, job, None)
+}
+
+/// Every unit pair of the configuration: one per job, per policy when
+/// there are several. Unit names must not collide.
+fn all_units(
+    app: &vaultline_core::model::Application,
+    binary: &str,
+    config_path: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let mut units: Vec<(String, String, String)> = Vec::new();
+    let views = if app.has_policies() {
+        crate::backup::policy_views(app, None)?
+    } else {
+        vec![app.clone()]
+    };
+    for view in &views {
+        let policy = app.has_policies().then_some(view.policy.as_str());
+        for job in [Job::Backup, Job::Verify] {
+            if let Some(pair) = build_policy_units(view, binary, config_path, job, policy)? {
+                if units.iter().any(|u| u.2 == pair.2) {
+                    return Err(VaultlineError::new(
+                        ErrorKind::Config,
+                        format!(
+                            "two policies would share the systemd unit name {}; rename one of them",
+                            pair.2
+                        ),
+                    ));
+                }
+                units.push(pair);
+            }
+        }
+    }
+    Ok(units)
+}
+
+fn build_policy_units(
+    app: &vaultline_core::model::Application,
+    binary: &str,
+    config_path: &str,
+    job: Job,
+    policy: Option<&str>,
 ) -> Result<Option<(String, String, String)>> {
     let (schedule, description, command_args, suffix) = match job {
         Job::Backup => (
@@ -228,7 +276,18 @@ fn build_units(
         )
     })?;
 
-    let unit = format!("vaultline-{}{suffix}", app.name);
+    let (unit, command_args, description) = match policy {
+        None => (
+            format!("vaultline-{}{suffix}", app.name),
+            command_args.to_string(),
+            description.to_string(),
+        ),
+        Some(policy) => (
+            format!("vaultline-{}-{policy}{suffix}", app.name),
+            format!("{command_args} --policy {policy}"),
+            format!("{description} (policy {policy})"),
+        ),
+    };
     let service = format!(
         "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\n# Secrets ({names}) come from this root-only file (chmod 600),\n# never from the unit itself. '-': a missing file is reported by vaultline.\nEnvironmentFile=-{env_file}\nExecStart={binary} {command_args} --config {config_path}\n",
         binary = exec_word(binary),
@@ -262,12 +321,7 @@ fn run_generate(args: TimerGenerateArgs) -> Result<()> {
     let binary = escape_unit(&current_binary()?);
     let config_path = escape_unit(&absolute_config(&args.config)?);
 
-    let mut units: Vec<(String, String, String)> = Vec::new();
-    for job in [Job::Backup, Job::Verify] {
-        if let Some((service, timer, unit_name)) = build_units(&app, &binary, &config_path, job)? {
-            units.push((service, timer, unit_name));
-        }
-    }
+    let units = all_units(&app, &binary, &config_path)?;
     if units.is_empty() {
         return Err(VaultlineError::new(
             ErrorKind::Config,
@@ -324,11 +378,7 @@ fn run_install(args: TimerInstallArgs) -> Result<()> {
 
     let system_dir = Path::new("/etc/systemd/system");
     let mut timer_names: Vec<String> = Vec::new();
-    for job in [Job::Backup, Job::Verify] {
-        let Some((service, timer, unit_name)) = build_units(&app, &binary, &config_path, job)?
-        else {
-            continue;
-        };
+    for (service, timer, unit_name) in all_units(&app, &binary, &config_path)? {
         let service_path = system_dir.join(format!("{unit_name}.service"));
         let timer_path = system_dir.join(format!("{unit_name}.timer"));
         refuse_foreign_unit(&service_path, &service)?;
@@ -446,6 +496,9 @@ mod tests {
                 app_checks: Vec::new(),
             },
             rehearsal: None,
+            policy: "default".to_string(),
+            policies: Vec::new(),
+            component_policies: Default::default(),
             restore: RestoreProcedure {
                 steps: Vec::new(),
                 path_map: Vec::new(),

@@ -22,6 +22,9 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   `exit_code`, and `category`/`message` on failure. `backup list --json`
   now prints `{"snapshots": [...]}`. `schedule run --json` now prints one
   document, and its progress lines go to stderr.
+- **`vaultline init` writes a version 2 configuration**, which 2.x
+  cannot read. Version 1 files keep working
+  ([docs/config.md](docs/config.md#versions)).
 
 ### Added
 - **The repository describes itself** ([docs/manifest-format.md](docs/manifest-format.md)).
@@ -37,8 +40,23 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   legacy snapshots, and never deletes anything.
 - `backup run` adopts a snapshot that an interrupted run left
   unrecorded.
+- **Configuration version 2 and named policies**
+  ([docs/policies.md](docs/policies.md)). A policy holds a schedule,
+  retention and verification; sources, databases and volumes join one
+  with `policy:`. Each policy is its own snapshot, its own retention
+  plan, its own schedule and its own systemd timers. `--policy` on
+  `backup run`, `backup verify`, `backup inspect` and `restore`. A
+  failed policy group makes the run partial (exit 3).
+- **`vaultline config migrate`** converts a 2.x (version 1) file:
+  preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
+  ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
+  validate` is `vaultline validate`.
 
 ### Changed
+- A version 1 configuration is read as one policy named `default`, and
+  every run warns that it can be migrated.
+- An incomplete backup exits 3, as the exit-code table says (the
+  `backup run` reference still said 1).
 - restic failures are classified by restic's exit code, never by message
   text.
 - Snapshot ids are fixed before capture (`<app>-<unix time>-<8 hex>`),

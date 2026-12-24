@@ -1,0 +1,118 @@
+# vaultline.yml — one Application Recovery Definition.
+# What this file declares, engine-agnostically: everything the application
+# needs to be recreated (sources, databases, volumes, storage, retention,
+# verification, restore procedure). Vaultline orchestrates mature backup
+# engines (restic) to execute it — it never reimplements deduplication,
+# compression, or encryption.
+#
+# Credentials are NEVER literal values: every secret field names the
+# environment variable holding the value (export it before running
+# vaultline).
+#
+# Check it anytime with: vaultline validate
+# Regenerate with:       vaultline init --template <local|s3|sftp|ftp>
+
+application:
+  name: "thornwa"
+  description: "What this application is"
+  # schedule: "30 2 * * *"     # backup schedule: 5-field cron (minute hour
+  #                               day-of-month month day-of-week)
+
+  # Sources: files, git remotes, and config references.
+  # A config reference is RECORDED but never copied — secrets stay where
+  # they are; the restore procedure re-provisions them.
+  sources:
+    files:
+      - name: uploads
+        paths:
+          - /srv/thornwa/uploads
+    # config_refs:
+    #   - name: env
+    #     path: /srv/thornwa/.env
+    #     note: "secrets — reference only"
+    # git:
+    #   - name: repo
+    #     remote: https://github.com/you/thornwa.git
+    #     reference: main
+    #     capture: mirror          # mirror | reference
+
+  # Databases are captured through their engine's consistency mechanism —
+  # never by copying live database files. For a PostgreSQL database:
+  # databases:
+  #   - name: main
+  #     kind: postgresql           # postgresql | mysql | mariadb | sqlite
+  #     url_env: "THORNWA_DATABASE_URL"   # the env var holding the connection string
+  #     consistency:
+  #       logical:
+  #         format: custom         # custom (-Fc) | sql
+  # For a SQLite database use `path: /srv/thornwa/app.db` instead of
+  # `url_env`, and `format: sql` (the backup API only produces plain SQL).
+
+  # Docker volumes:
+  # volumes:
+  #   - name: "thornwa_data"
+  #     capture: direct            # direct | sidecar | pause-first
+  #     container: app             # pause-first only: the writer container to pause
+  #     image: alpine:3.20         # sidecar only: the capture container image
+  # sidecar captures through a read-only sidecar container (works where the
+  # host cannot reach the volume's mountpoint — e.g. Docker Desktop); it
+  # pulls the declared image (default "alpine") on first use.
+
+  # WHERE the snapshot repository lives (ADR-V0-4). Any S3-compatible
+  # object storage. `region` names the env var exported as AWS_DEFAULT_REGION;
+  # the key/secret names are conventional but can be any env vars you export.
+  storage:
+    kind: s3
+    endpoint: https://s3.example.com    # CHANGE: the S3-compatible endpoint
+    bucket: "thornwa-backups"           # CHANGE: the bucket name
+    region: AWS_DEFAULT_REGION
+    access_key_env: AWS_ACCESS_KEY_ID
+    secret_key_env: AWS_SECRET_ACCESS_KEY
+    password_env: RESTIC_PASSWORD_THORNWA
+    # repository: "thornwa"          # repository name (default: the application name)
+
+  # Retention is deterministic and explainable; at least one count must be
+  # non-zero (all-zero would delete everything on the first prune).
+  retention:
+    keep_last: 14
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
+
+  # Verification: the level a snapshot must reach before it counts as healthy
+  # (L1 command succeeded … L6 full recovery rehearsal). The schedule runs
+  # through `vaultline schedule run` or the generated systemd timer. App
+  # checks are shell-free argv commands run against the rehearsal (CWD is the
+  # rehearsal root, VAULTLINE_REHEARSAL_DIR names it):
+  verification:
+    level: 3
+    # schedule: "0 3 * * 7"
+    # app_checks:
+    #   - name: pg-integrity
+    #     command: psql
+    #     args: ["-c", "SELECT 1"]
+  # Level L6 requires the rehearsal root:
+  # rehearsal:
+  #   target: /srv/rehearsal/thornwa
+
+  # The ordered restore procedure — what a fresh host follows to reconstruct
+  # this application after a disaster.
+  restore:
+    steps:
+      - restore_files:
+          source: uploads
+          target: /srv/thornwa/uploads
+    # Cross-platform restore: declared production paths translated to this
+    # host's layout (longest prefix wins; later entries break ties; also
+    # `vaultline restore --path-map from=to`, which overrides on ties):
+    # path_map:
+    #   - from: /srv
+    #     to: C:/srv
+    # - restore_database:
+    #     database: main
+    #     target_database: "thornwa"
+    # - restore_volume:
+    #     volume: "thornwa_data"
+    # - wait_healthy:
+    #     url: http://localhost:3000/health

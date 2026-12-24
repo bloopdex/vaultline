@@ -70,6 +70,8 @@ pub enum Command {
     Version(VersionArgs),
     /// Manage this host's state: rebuild it from the repository.
     State(crate::rebuild::StateArgs),
+    /// Validate or migrate a configuration file.
+    Config(crate::migrate::ConfigArgs),
 }
 
 impl Command {
@@ -97,6 +99,10 @@ impl Command {
             Command::Version(a) => ("version", a.json),
             Command::State(s) => match &s.command {
                 crate::rebuild::StateCommand::Rebuild(a) => ("state-rebuild", a.json),
+            },
+            Command::Config(c) => match &c.command {
+                crate::migrate::ConfigCommand::Migrate(a) => ("config-migrate", a.json),
+                crate::migrate::ConfigCommand::Validate(a) => ("validate", a.json),
             },
         }
     }
@@ -383,6 +389,12 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), VaultlineError> {
     }
 
     if let Some(app) = &outcome.application {
+        if outcome.version == 1 {
+            eprintln!(
+                "warning: {}",
+                vaultline_core::config::v1_warning(&args.config)
+            );
+        }
         for warning in &outcome.warnings {
             eprintln!("warning: {warning}");
         }
@@ -432,6 +444,7 @@ fn storage_label(storage: &vaultline_core::model::StorageTarget) -> String {
 #[derive(Serialize)]
 struct ValidateJson<'a> {
     valid: bool,
+    config_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     application: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -456,12 +469,14 @@ struct ValidateJsonSummary {
     verification_level: u8,
     storage: String,
     restore_steps: usize,
+    policies: Vec<String>,
 }
 
 fn emit_json(outcome: &vaultline_core::config::ValidationOutcome) {
     let json = match &outcome.application {
         Some(app) => ValidateJson {
             valid: true,
+            config_version: outcome.version,
             application: Some(&app.name),
             errors: Vec::new(),
             warnings: outcome.warnings.iter().map(|w| w.message.clone()).collect(),
@@ -472,10 +487,12 @@ fn emit_json(outcome: &vaultline_core::config::ValidationOutcome) {
                 verification_level: app.verification.level.to_number(),
                 storage: storage_label(&app.storage),
                 restore_steps: app.restore.steps.len(),
+                policies: app.policy_names(),
             }),
         },
         None => ValidateJson {
             valid: false,
+            config_version: outcome.version,
             application: None,
             errors: outcome
                 .errors

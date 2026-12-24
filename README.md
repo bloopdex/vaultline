@@ -208,6 +208,8 @@ Logs are JSON lines on stderr; stdout carries machine-readable command output.
 - [docs/adr/](docs/adr/) — architecture decision records
 - [docs/architecture.md](docs/architecture.md) — design and crate layout
 - [docs/config.md](docs/config.md) — the `vaultline.yml` reference
+- [docs/policies.md](docs/policies.md) — named policies (config version 2)
+- [docs/migration-3.0.md](docs/migration-3.0.md) — upgrading from 2.x
 - [docs/cli.md](docs/cli.md) — commands, exit codes, output contracts
 - [docs/security.md](docs/security.md) — the threat model
 - [docs/testing.md](docs/testing.md) — the test strategy

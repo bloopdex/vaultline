@@ -25,7 +25,7 @@ what each snapshot holds and how to restore it. The design record is
 | `vl-format=1` | the manifest schema number |
 | `vl-app=<name>` | the application |
 | `vl-id=<id>` | Vaultline's snapshot id (also in the manifest) |
-| `vl-policy=<name>` | the policy (`default` until named policies exist) |
+| `vl-policy=<name>` | the [policy](policies.md) whose components the snapshot holds (`default` for a version 1 configuration) |
 | `vl-manifest=<path>` | the manifest's path inside the snapshot |
 
 restic splits a tag value at commas. A manifest path containing a comma

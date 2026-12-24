@@ -25,7 +25,7 @@ use tracing::{info, warn};
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
 use vaultline_core::model::BackupSnapshot;
-use vaultline_core::retention::{RetentionAction, plan};
+use vaultline_core::retention::{RetentionAction, plan_by_policy};
 use vaultline_core::state::{PruneRecord, State};
 
 use crate::backup::{
@@ -100,7 +100,7 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         .into_iter()
         .partition(|s| engine_has(&s.engine_snapshot.snapshot_id));
 
-    let decisions = plan(&present, &app.retention);
+    let decisions = plan_by_policy(&present, &app);
     let forget_count = decisions
         .iter()
         .filter(|d| d.action == RetentionAction::Forget)

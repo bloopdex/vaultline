@@ -15,7 +15,7 @@ use chrono::Utc;
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
 use vaultline_core::model::DatabaseType;
-use vaultline_core::retention::plan;
+use vaultline_core::retention::plan_by_policy;
 use vaultline_core::state::State;
 
 use crate::backup::{repo_url, resolve_password, restic_storage_opts, state_dir, storage_envs};
@@ -468,7 +468,7 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
         .get(&app.name)
         .map(|s| s.live_snapshots())
         .unwrap_or_default();
-    let retention = plan(&live, &app.retention);
+    let retention = plan_by_policy(&live, &app);
     let retention_kept = retention.iter().filter(|d| d.is_kept()).count();
     let retention_forgettable = retention.len() - retention_kept;
     let next_backup = next_label(app.schedule.as_deref(), last_backup, now);

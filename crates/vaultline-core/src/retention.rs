@@ -53,6 +53,49 @@ impl RetentionDecision {
 /// Compute the retention plan for the recorded snapshots. The output is
 /// ordered by timestamp (ascending); ties on the timestamp are broken by
 /// snapshot id so the plan is byte-for-byte deterministic.
+/// Plan retention per policy (D-4): each policy's rules apply to that
+/// policy's snapshots only. With several policies every reason names its
+/// policy. A snapshot whose policy the configuration no longer declares
+/// is kept, never guessed into another policy.
+pub fn plan_by_policy(
+    snapshots: &[BackupSnapshot],
+    app: &crate::model::Application,
+) -> Vec<RetentionDecision> {
+    let names = app.policy_names();
+    let mut decisions = Vec::new();
+    for name in &names {
+        let view = app.policy_view(name).expect("a declared policy");
+        let group: Vec<BackupSnapshot> = snapshots
+            .iter()
+            .filter(|s| s.policy == *name)
+            .cloned()
+            .collect();
+        let mut planned = plan(&group, &view.retention);
+        if app.has_policies() {
+            for decision in &mut planned {
+                for reason in &mut decision.reasons {
+                    *reason = format!("policy {name}: {reason}");
+                }
+            }
+        }
+        decisions.extend(planned);
+    }
+    for s in snapshots.iter().filter(|s| !names.contains(&s.policy)) {
+        decisions.push(RetentionDecision {
+            snapshot_id: s.id.clone(),
+            timestamp: s.timestamp,
+            action: RetentionAction::Keep,
+            reasons: vec![format!(
+                "policy {} is not declared in the configuration: kept",
+                s.policy
+            )],
+        });
+    }
+    // One timeline, as `plan` gives for a single policy.
+    decisions.sort_by_key(|d| d.timestamp);
+    decisions
+}
+
 pub fn plan(snapshots: &[BackupSnapshot], policy: &RetentionPolicy) -> Vec<RetentionDecision> {
     if snapshots.is_empty() {
         return Vec::new();
@@ -243,6 +286,7 @@ mod tests {
             },
             incomplete: Vec::new(),
             completeness_unknown: false,
+            policy: "default".to_string(),
         }
     }
 
@@ -423,5 +467,132 @@ mod tests {
         let decisions = plan(&snapshots, &policy(7, 0, 0, 0, 0));
         assert_eq!(decisions[0].snapshot_id, "earlier");
         assert_eq!(decisions[1].snapshot_id, "later");
+    }
+
+    fn app(yaml: &str) -> crate::model::Application {
+        let outcome = crate::config::validate(crate::config::parse_str(yaml).expect("parse"));
+        outcome
+            .application
+            .unwrap_or_else(|| panic!("{:?}", outcome.errors))
+    }
+
+    const V1: &str = r#"
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/uploads"]
+  storage:
+    kind: local
+    path: /var/backups
+    password_env: P
+  retention:
+    keep_last: 3
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 12
+    keep_yearly: 2
+  verification:
+    level: 1
+"#;
+
+    /// The retention golden (D-3): a v1 file planned in memory and its
+    /// migrated v2 form keep and forget exactly the same snapshots.
+    #[test]
+    fn v1_and_migrated_v2_plan_identically() {
+        let start = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+            .expect("rfc3339")
+            .to_utc();
+        let snapshots: Vec<BackupSnapshot> = (0..900)
+            .map(|i| {
+                let mut s = snapshot(&format!("s{i}"), "2025-01-01T00:00:00Z");
+                s.timestamp = start + chrono::Duration::minutes(i * 19 * 60 + 7);
+                s
+            })
+            .collect();
+        let crate::config::Migration::Migrated(v2) = crate::config::migrate(V1).expect("migrates")
+        else {
+            panic!("v1 migrates");
+        };
+        let before = plan_by_policy(&snapshots, &app(V1));
+        let after = plan_by_policy(&snapshots, &app(&v2));
+        assert_eq!(before, after);
+        assert_eq!(
+            before,
+            plan(&snapshots, &app(V1).retention),
+            "one policy plans as 2.x did"
+        );
+        assert!(before.iter().any(|d| !d.is_kept()) && before.iter().any(|d| d.is_kept()));
+    }
+
+    #[test]
+    fn each_policy_plans_only_its_own_snapshots() {
+        let v2 = r#"
+version: 2
+application:
+  name: thornwa
+  sources:
+    files:
+      - name: uploads
+        paths: ["/srv/uploads"]
+      - name: db
+        paths: ["/srv/db"]
+        policy: hourly
+  storage:
+    kind: local
+    path: /var/backups
+    password_env: P
+  policies:
+    - name: nightly
+      retention: { keep_last: 1 }
+      verification: { level: 1 }
+    - name: hourly
+      retention: { keep_last: 2 }
+      verification: { level: 1 }
+"#;
+        let mut snapshots = Vec::new();
+        for (i, policy) in [
+            "nightly", "hourly", "nightly", "hourly", "nightly", "hourly", "retired",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut s = snapshot(
+                &format!("{policy}-{i}"),
+                &format!("2026-09-0{}T10:00:00Z", i + 1),
+            );
+            s.policy = policy.to_string();
+            snapshots.push(s);
+        }
+        let decisions = plan_by_policy(&snapshots, &app(v2));
+        let forgotten: Vec<&str> = decisions
+            .iter()
+            .filter(|d| !d.is_kept())
+            .map(|d| d.snapshot_id.as_str())
+            .collect();
+        assert_eq!(forgotten, ["nightly-0", "hourly-1", "nightly-2"]);
+        assert_eq!(decisions.len(), 7);
+        let reasons = |id: &str| {
+            decisions
+                .iter()
+                .find(|d| d.snapshot_id == id)
+                .expect(id)
+                .reasons
+                .join("; ")
+        };
+        assert!(
+            reasons("hourly-5").starts_with("policy hourly: "),
+            "{}",
+            reasons("hourly-5")
+        );
+        assert!(
+            reasons("retired-6").contains("policy retired is not declared"),
+            "{}",
+            reasons("retired-6")
+        );
+        let mut sorted = decisions.clone();
+        sorted.sort_by_key(|d| d.timestamp);
+        assert_eq!(decisions, sorted, "one timeline across policies");
     }
 }
