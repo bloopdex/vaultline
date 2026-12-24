@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod ops;
 pub mod output;
 pub mod prune;
+pub mod rebuild;
 pub mod restore;
 pub mod schedule;
 pub mod template;
@@ -57,5 +58,6 @@ fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {
         cli::Command::Status(args) => ops::run_status(args),
         cli::Command::Timer(args) => timer::run_timer(args),
         cli::Command::Version(args) => cli::run_version(args),
+        cli::Command::State(args) => rebuild::run_state(args),
     }
 }

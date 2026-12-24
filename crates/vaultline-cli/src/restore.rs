@@ -2591,6 +2591,7 @@ mod tests {
                 reconstructs: vec![],
             },
             incomplete: Vec::new(),
+            completeness_unknown: false,
         };
         state.record_snapshot("thornwa", snap("thornwa-111"));
         state.record_snapshot("thornwa", snap("thornwa-222"));

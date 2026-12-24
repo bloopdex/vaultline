@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 1 (foundation and compatibility) in review on `feat/3.0-phase1`.
+- **Phase:** 1 done (PR #13, `412fd71`). Phase 2 (manifests and reconstruction) in review on `feat/3.0-phase2`.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,36 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-24 — Phase 2: the self-describing repository
+
+- **The manifest.** `vaultline-core::manifest::RepositoryManifest` holds
+  only what is known before restic runs (§12.3). It is staged as
+  `.vaultline/manifest.json`, tagged, and read back after each backup.
+  A failed read-back is exit 3, `manifest-unverified`.
+- **`vaultline state rebuild`** (`rebuild.rs`): tag + `dump` discovery,
+  the `ls` fallback, tag checks, and the orphaned / corrupt /
+  unsupported / gone / legacy report. It never deletes anything.
+- **Adoption.** `backup run` adopts an unrecorded tagged snapshot
+  (cheap path only).
+- **Snapshot ids** are fixed before capture.
+- **New field.** `BackupSnapshot.completeness_unknown` (serde default)
+  is set on rebuilt records.
+- **Tests:**
+  - the restore suite: `disaster_recovery_from_the_repository_alone`,
+    `rebuild_reports_bad_manifests_and_deletes_nothing`,
+    `the_next_backup_adopts_an_unrecorded_snapshot`,
+    `the_manifest_never_holds_a_secret` (hostile secret, three forms);
+  - five `manifest` unit tests.
+- **Local result** (Windows, restic 0.20.0, `VAULTLINE_TEST_REQUIRE=1`):
+  307 passed, 1 failed (`malicious_symlink_does_not_escape` needs the
+  symlink privilege this machine lacks; CI runs it), 16 ignored.
+- **Not yet:**
+  - state still has `version: 1`. The v2 bump comes with history in
+    Phase 3, before any 3.0 release, so 2.x refuses a 3.0 state;
+  - the restore in the disaster-recovery test runs without `--verify`
+    to L6. The L6 rehearsal stays covered by its existing tests on a
+    recorded state.
 
 ### 2026-12-24 — Phase 1: the contract and the restic floor
 

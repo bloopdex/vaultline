@@ -463,6 +463,7 @@ mod tests {
                 reconstructs: vec!["uploads".to_string()],
             },
             incomplete: Vec::new(),
+            completeness_unknown: false,
         }
     }
 

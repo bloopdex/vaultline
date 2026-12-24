@@ -242,6 +242,7 @@ mod tests {
                 reconstructs: Vec::new(),
             },
             incomplete: Vec::new(),
+            completeness_unknown: false,
         }
     }
 

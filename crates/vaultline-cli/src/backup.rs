@@ -20,6 +20,9 @@ use tracing::{info, warn};
 
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
+use vaultline_core::manifest::{
+    MANIFEST_RELATIVE_PATH, MANIFEST_SCHEMA, RepositoryManifest, snapshot_tags,
+};
 use vaultline_core::model::{
     Application, BackupSnapshot, CaptureSemantics, ConfigMetadata, EngineSnapshotRef, FtpTls,
     IntegrityInfo, RestoreMetadata, SourceKind, SourceManifest, SourceManifestEntry, StorageKind,
@@ -825,6 +828,15 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let repo = repo_url(&app)?;
     let extra_envs = storage_envs(&app)?;
     let storage_opts = restic_storage_opts(&app)?;
+    // The id is fixed before capture: the in-snapshot manifest and the
+    // `vl-id` tag carry it (DECISIONS §2).
+    let started_at = Utc::now();
+    let snapshot_id = format!(
+        "{}-{}-{:08x}",
+        app.name,
+        started_at.timestamp(),
+        started_at.timestamp_subsec_nanos()
+    );
 
     // Capture plan: walk the declared sources, stage what needs staging,
     // and record the manifest exactly.
@@ -1005,20 +1017,100 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     // corrupt or from a newer Vaultline fails here, not after the engine
     // has made a snapshot nothing would record.
     let state_path = state_dir.join("state.json");
-    State::load(&state_path)?;
+    let known: std::collections::HashSet<String> = State::load(&state_path)?
+        .applications
+        .get(&app.name)
+        .map(|a| a.snapshots.iter().map(|s| s.id.clone()).collect())
+        .unwrap_or_default();
+
+    // The repository-recoverable manifest, staged into this snapshot.
+    let source_manifest = SourceManifest {
+        entries: manifest_entries,
+    };
+    let configuration_metadata = ConfigMetadata {
+        // Every declared capture semantics is executable now — the
+        // declared-but-not-captured era is over (Phase 8).
+        note: "full capture declared — every declared source, database, and volume captured"
+            .to_string(),
+    };
+    let restore_metadata = RestoreMetadata { reconstructs };
+    let manifest = RepositoryManifest {
+        schema: MANIFEST_SCHEMA.to_string(),
+        vaultline_version: env!("CARGO_PKG_VERSION").to_string(),
+        id: snapshot_id.clone(),
+        application: app.name.clone(),
+        policy: "default".to_string(),
+        started_at,
+        source_manifest: source_manifest.clone(),
+        database_metadata: database_metadata.clone(),
+        configuration_metadata: configuration_metadata.clone(),
+        restore_metadata: restore_metadata.clone(),
+    };
+    let manifest_bytes = manifest.to_bytes();
+    let manifest_stage = stage_manifest(&manifest_bytes)?;
+    let manifest_snapshot_path = crate::restore::snapshot_path_of(
+        &manifest_stage
+            .path()
+            .join(MANIFEST_RELATIVE_PATH)
+            .display()
+            .to_string(),
+    );
+    backup_paths.push(manifest_stage.path().to_path_buf());
+    let tags = snapshot_tags(&app.name, &snapshot_id, "default", &manifest_snapshot_path);
 
     let started = Instant::now();
     restic.init_if_needed(&repo, &password, &extra_envs, &storage_opts)?;
+    // A snapshot an interrupted run left in the repository but not in
+    // state is adopted now (cheap path only: tag + dump, no tree walk).
+    match crate::rebuild::discover(
+        &restic,
+        &app.name,
+        &repo,
+        &password,
+        &extra_envs,
+        &storage_opts,
+        &known,
+        false,
+    ) {
+        Ok(found) if !found.recovered.is_empty() => {
+            info!(
+                adopted = found.recovered.len(),
+                "recording snapshot(s) an interrupted run left unrecorded"
+            );
+            let mut state = State::load(&state_path)?;
+            crate::rebuild::adopt(&mut state, &app.name, found.recovered);
+            state.save(&state_path)?;
+        }
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "cannot check the repository for unrecorded snapshots"),
+    }
     let path_refs: Vec<&Path> = backup_paths.iter().map(|p| p.as_path()).collect();
     let summary = restic.backup(
         &repo,
         &password,
         &path_refs,
         &excludes,
+        &tags,
         &extra_envs,
         &storage_opts,
     )?;
     let duration_ms = started.elapsed().as_millis() as u64;
+
+    // Read-back: the manifest must come out of the snapshot byte for byte,
+    // or `state rebuild` could not recover this snapshot.
+    let manifest_problem = match restic.dump(
+        &summary.snapshot_id,
+        &manifest_snapshot_path,
+        &repo,
+        &password,
+        &extra_envs,
+        &storage_opts,
+    ) {
+        Ok(read) if read == manifest_bytes => None,
+        Ok(_) => Some("the manifest read back differs from the one written".to_string()),
+        Err(e) => Some(format!("the manifest cannot be read back: {e}")),
+    };
+    drop(manifest_stage);
 
     // The verification policy: L2 (repository integrity) runs inline when
     // the policy demands it. Higher levels are the verification phase's job.
@@ -1039,24 +1131,12 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
 
     let now = Utc::now();
     let snapshot = BackupSnapshot {
-        id: format!(
-            "{}-{}-{}",
-            app.name,
-            now.timestamp(),
-            summary.snapshot_id.chars().take(8).collect::<String>()
-        ),
+        id: snapshot_id,
         application: app.name.clone(),
         timestamp: now,
-        source_manifest: SourceManifest {
-            entries: manifest_entries,
-        },
+        source_manifest,
         database_metadata,
-        configuration_metadata: ConfigMetadata {
-            // Every declared capture semantics is executable now — the
-            // declared-but-not-captured era is over (Phase 8).
-            note: "full capture declared — every declared source, database, and volume captured"
-                .to_string(),
-        },
+        configuration_metadata,
         engine_snapshot: EngineSnapshotRef {
             engine: "restic".to_string(),
             snapshot_id: summary.snapshot_id.clone(),
@@ -1066,8 +1146,9 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
             highest_verified_level: highest_level,
             verified_at: engine_verified.then_some(now),
         },
-        restore_metadata: RestoreMetadata { reconstructs },
+        restore_metadata,
         incomplete: summary.unreadable.clone(),
+        completeness_unknown: false,
     };
 
     let mut state = State::load(&state_path)?;
@@ -1089,7 +1170,12 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         "backup INCOMPLETE"
     };
     if args.json {
-        crate::output::json(serde_json::to_value(&snapshot).expect("snapshot serializes"));
+        let mut doc = serde_json::to_value(&snapshot).expect("snapshot serializes");
+        doc["manifest"] = serde_json::json!({
+            "path": manifest_snapshot_path,
+            "verified": manifest_problem.is_none(),
+        });
+        crate::output::json(doc);
     } else {
         println!(
             "{verdict}: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
@@ -1115,7 +1201,33 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
             ),
         ));
     }
+    if let Some(problem) = manifest_problem {
+        return Err(VaultlineError::categorized(
+            ErrorKind::Operational,
+            vaultline_core::error::Category::ManifestUnverified,
+            format!(
+                "snapshot {} was recorded, but it is not self-describing: {problem}. It restores through this host's state; `vaultline state rebuild` on another host may not recover it",
+                snapshot.id
+            ),
+        ));
+    }
     Ok(())
+}
+
+/// Write the manifest into a fresh staging directory that joins the
+/// backup paths (kept alive by the caller until restic finishes).
+fn stage_manifest(bytes: &[u8]) -> Result<TempDir> {
+    let io = |e: std::io::Error| {
+        VaultlineError::with_source(ErrorKind::Io, "cannot stage the snapshot manifest", e)
+    };
+    let stage = tempfile::Builder::new()
+        .prefix("vaultline-manifest-")
+        .tempdir()
+        .map_err(io)?;
+    let path = stage.path().join(MANIFEST_RELATIVE_PATH);
+    std::fs::create_dir_all(path.parent().expect("has a parent")).map_err(io)?;
+    std::fs::write(&path, bytes).map_err(io)?;
+    Ok(stage)
 }
 
 pub fn run_list(args: BackupListArgs) -> Result<()> {
