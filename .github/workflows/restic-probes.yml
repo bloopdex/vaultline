@@ -1,0 +1,46 @@
+# Vaultline 3.0 restic compatibility probes (docs/3.0). Runs only on the
+# probe branch; it is evidence gathering, not a gate.
+name: restic probes (3.0 design)
+
+on:
+  push:
+    branches: ['probe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: restic ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 0.16.4
+            sha: 3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324
+          - version: 0.17.1
+            sha: bdfaf16fe933136e3057e64e28624f2e0451dbd47e23badb2d37dbb60fdb6a70
+          - version: 0.18.1
+            sha: 680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+          - version: 0.20.0
+            sha: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install restic ${{ matrix.version }} (pinned, checksum-verified)
+        run: |
+          curl -fsSLo restic.bz2 "https://github.com/restic/restic/releases/download/v${{ matrix.version }}/restic_${{ matrix.version }}_linux_amd64.bz2"
+          echo "${{ matrix.sha }}  restic.bz2" | sha256sum -c -
+          bunzip2 restic.bz2
+          chmod +x restic
+          ./restic version
+      - name: Run the probes
+        run: bash scripts/probes/restic-3.0-probes.sh "$PWD/restic" "$RUNNER_TEMP/probe-${{ matrix.version }}"
+      - name: Print the results
+        run: |
+          cd "$RUNNER_TEMP/probe-${{ matrix.version }}"
+          for f in *.exit; do echo "${f%.exit}: exit $(cat "$f")"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: restic-probe-${{ matrix.version }}
+          path: ${{ runner.temp }}/probe-${{ matrix.version }}
