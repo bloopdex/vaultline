@@ -502,6 +502,17 @@ impl<'lock> HistoryWriter<'lock> {
         policy: Option<&str>,
         restic_version: Option<&str>,
     ) -> Result<Op> {
+        self.start_attempt(kind, policy, restic_version, 1)
+    }
+
+    /// [`HistoryWriter::start`] for a retry: `attempt` counts from 1.
+    pub fn start_attempt(
+        &mut self,
+        kind: &str,
+        policy: Option<&str>,
+        restic_version: Option<&str>,
+        attempt: u32,
+    ) -> Result<Op> {
         let now = Utc::now();
         let op = Op {
             id: new_op_id(now),
@@ -518,7 +529,7 @@ impl<'lock> HistoryWriter<'lock> {
         event.policy = op.policy.clone();
         event.vaultline_version = Some(env!("CARGO_PKG_VERSION").to_string());
         event.restic_version = restic_version.map(str::to_string);
-        event.attempt = Some(1);
+        event.attempt = Some(attempt);
         event.repaired_bytes = self.repaired_bytes.take();
         self.append(event, false)?;
         self.open.push(op.id.clone());

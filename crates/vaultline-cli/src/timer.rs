@@ -416,16 +416,17 @@ fn run_install(args: TimerInstallArgs) -> Result<()> {
 
     // daemon-reload so systemd sees the new units, then enable (start only
     // on --now: safe by default).
-    let status = std::process::Command::new("systemctl")
+    let status = crate::process::Cmd::new("systemctl")
         .arg("daemon-reload")
-        .status()
-        .map_err(|e| {
+        .inherit_output()
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 "cannot run systemctl daemon-reload (is systemd running?)",
                 e,
             )
-        })?;
+        })?
+        .status;
     if !status.success() {
         return Err(VaultlineError::new(
             ErrorKind::Operational,
@@ -433,19 +434,22 @@ fn run_install(args: TimerInstallArgs) -> Result<()> {
         ));
     }
     for timer_name in &timer_names {
-        let mut command = std::process::Command::new("systemctl");
+        let mut command = crate::process::Cmd::new("systemctl");
         command.arg("enable");
         if args.now {
             command.arg("--now");
         }
         command.arg(timer_name);
-        let status = command.status().map_err(|e| {
-            VaultlineError::with_source(
-                ErrorKind::Operational,
-                format!("cannot run systemctl enable for {timer_name}"),
-                e,
-            )
-        })?;
+        let status = command
+            .inherit_output()
+            .output_or(|e| {
+                VaultlineError::with_source(
+                    ErrorKind::Operational,
+                    format!("cannot run systemctl enable for {timer_name}"),
+                    e,
+                )
+            })?
+            .status;
         if !status.success() {
             return Err(VaultlineError::new(
                 ErrorKind::Operational,
@@ -499,6 +503,7 @@ mod tests {
             policy: "default".to_string(),
             policies: Vec::new(),
             component_policies: Default::default(),
+            execution: Default::default(),
             restore: RestoreProcedure {
                 steps: Vec::new(),
                 path_map: Vec::new(),

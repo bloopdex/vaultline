@@ -65,6 +65,30 @@ records ([history-format.md](history-format.md#from-a-2x-state)).
 
 Nothing needs doing by hand.
 
+## 5. Time limits, signals and the child environment
+
+3.0 bounds and cleans up the programs it runs
+([execution.md](execution.md)). Three changes can affect a working 2.x
+setup:
+
+- **Quiesce commands and app checks now stop after 10 minutes**
+  (exit 9, `timeout`). In 2.x they ran without a limit. Set `timeout`
+  on the quiesce rule or the app check when one needs longer. restic
+  and the database dumps still run without a limit unless you set one.
+- **Fewer variables reach restic and rclone.** Every `RESTIC_*` and
+  `RCLONE_*` variable outside a short list of tuning variables is
+  removed, and so are the AWS key variables (Vaultline sets the ones it
+  needs). In 2.x only `RESTIC_PASSWORD_FILE` and
+  `RESTIC_PASSWORD_COMMAND` were removed. If you relied on another
+  `RESTIC_*` or `RCLONE_*` setting, move it into the configuration;
+  the tuning variables that still pass are listed in
+  [execution.md](execution.md#the-child-environment).
+- **SIGTERM and Ctrl-C end a command with exit 130** after stopping its
+  program and cleaning up. In 2.x the process ended at once, without
+  cleanup.
+
+Retries and hooks are new and off unless a policy declares them.
+
 ## Rolling back to 2.x
 
 2.x refuses what 3.0 writes, so a downgrade fails loudly instead of

@@ -19,7 +19,6 @@ use std::io::Read;
 use std::io::Write as IoWrite;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -962,10 +961,9 @@ fn restore_docker_volume_through_container(
     image: &str,
 ) -> Result<u64> {
     // 1. The volume's existing files (a read-only listing container).
-    let listed = Command::new("docker")
+    let listed = crate::process::Cmd::new("docker")
         .args(volume_list_argv(volume_name, image))
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!("cannot list the volume \"{volume_name}\" for the restore"),
@@ -1014,10 +1012,9 @@ fn restore_docker_volume_through_container(
         volume = volume_name,
         "the volume's mountpoint is not reachable from this host — restoring through a throwaway container"
     );
-    let copied = Command::new("docker")
+    let copied = crate::process::Cmd::new("docker")
         .args(volume_copy_argv(volume_name, &host_half, image))
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!("cannot run the restore container for volume \"{volume_name}\""),
@@ -1269,12 +1266,16 @@ fn execute_steps(
 fn run_app_checks(app: &Application, root: &Path) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     for check in &app.verification.app_checks {
-        let output = Command::new(&check.command)
+        let output = crate::process::Cmd::new(&check.command)
             .args(&check.args)
             .current_dir(root)
             .env("VAULTLINE_REHEARSAL_DIR", root)
-            .output()
-            .map_err(|e| {
+            .timeout(Some(Duration::from_secs(
+                check
+                    .timeout_secs
+                    .unwrap_or(vaultline_core::model::DEFAULT_HOOK_TIMEOUT_SECS),
+            )))
+            .output_or(|e| {
                 VaultlineError::with_source(
                     ErrorKind::Operational,
                     format!(
@@ -1336,7 +1337,7 @@ fn make_tree_removable(dir: &Path) {
     // ACL reset first (best effort — the owner can always reset; if
     // not, the removal failure reports it), then clear read-only
     // attributes depth-first.
-    let _ = std::process::Command::new("icacls")
+    let _ = crate::process::Cmd::new("icacls")
         .arg(dir)
         .args(["/reset", "/t", "/c", "/q"])
         .output();
@@ -1646,7 +1647,7 @@ fn restore_database(
             let parsed = crate::database::parse_conninfo(&conninfo)?;
             let sanitized = with_dbname(&parsed, target_database).sanitized();
             let pg_restore = locate_tool("VAULTLINE_PGRESTORE", "pg_restore")?;
-            let mut command = Command::new(&pg_restore);
+            let mut command = crate::process::Cmd::new(&pg_restore);
             command.arg("--dbname").arg(&sanitized);
             // The passfile must match the connection pg_restore actually
             // makes — the TARGET database (pgpass matches per database).
@@ -1664,10 +1665,10 @@ fn restore_database(
                     e,
                 )
             })?;
-            let mut child = command
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| {
+            let status = command
+                .input(dump_bytes)
+                .inherit_output()
+                .output_or(|e| {
                     VaultlineError::with_source(
                         ErrorKind::Operational,
                         format!(
@@ -1676,22 +1677,8 @@ fn restore_database(
                         ),
                         e,
                     )
-                })?;
-            child
-                .stdin
-                .take()
-                .expect("piped")
-                .write_all(&dump_bytes)
-                .map_err(|e| {
-                    VaultlineError::with_source(
-                        ErrorKind::Io,
-                        "cannot stream the dump into pg_restore",
-                        e,
-                    )
-                })?;
-            let status = child.wait().map_err(|e| {
-                VaultlineError::with_source(ErrorKind::Operational, "pg_restore failed", e)
-            })?;
+                })?
+                .status;
             if !status.success() {
                 return Err(VaultlineError::new(
                     ErrorKind::Operational,
@@ -1717,7 +1704,7 @@ fn restore_database(
             })?;
             let parsed = crate::database::parse_conninfo(&conninfo)?;
             let mysql = locate_tool("VAULTLINE_MYSQL", "mysql")?;
-            let mut command = Command::new(&mysql);
+            let mut command = crate::process::Cmd::new(&mysql);
             if let Some(host) = &parsed.host {
                 command.arg("--host").arg(host);
             }
@@ -1736,10 +1723,10 @@ fn restore_database(
             let dump_bytes = std::fs::read(&dump).map_err(|e| {
                 VaultlineError::with_source(ErrorKind::Io, "cannot read the dump", e)
             })?;
-            let mut child = command
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| {
+            let status = command
+                .input(dump_bytes)
+                .inherit_output()
+                .output_or(|e| {
                     VaultlineError::with_source(
                         ErrorKind::Operational,
                         format!(
@@ -1748,22 +1735,8 @@ fn restore_database(
                         ),
                         e,
                     )
-                })?;
-            child
-                .stdin
-                .take()
-                .expect("piped")
-                .write_all(&dump_bytes)
-                .map_err(|e| {
-                    VaultlineError::with_source(
-                        ErrorKind::Io,
-                        "cannot stream the dump into mysql",
-                        e,
-                    )
-                })?;
-            let status = child.wait().map_err(|e| {
-                VaultlineError::with_source(ErrorKind::Operational, "mysql failed", e)
-            })?;
+                })?
+                .status;
             if !status.success() {
                 return Err(VaultlineError::new(
                     ErrorKind::Operational,
@@ -1949,11 +1922,10 @@ fn run_restore_checks(
             continue;
         };
         let sqlite3 = locate_tool("VAULTLINE_SQLITE3", "sqlite3")?;
-        let output = Command::new(&sqlite3)
+        let output = crate::process::Cmd::new(&sqlite3)
             .arg(target_path)
             .arg("PRAGMA integrity_check;")
-            .output()
-            .map_err(|e| {
+            .output_or(|e| {
                 VaultlineError::with_source(
                     ErrorKind::Operational,
                     "cannot run sqlite3 for the restore check",
@@ -2136,11 +2108,10 @@ fn verify(
                     )?;
                     let dump = locate_dump(&snapshot, db, scratch.path())?;
                     let sqlite3 = locate_tool("VAULTLINE_SQLITE3", "sqlite3")?;
-                    let check = Command::new(&sqlite3)
+                    let check = crate::process::Cmd::new(&sqlite3)
                         .arg(&dump)
                         .arg("PRAGMA integrity_check;")
-                        .output()
-                        .map_err(|e| {
+                        .output_or(|e| {
                             VaultlineError::with_source(
                                 ErrorKind::Operational,
                                 "cannot run sqlite3 for the L5 check",

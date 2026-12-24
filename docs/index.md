@@ -25,6 +25,8 @@ The documentation tree, organized by concern.
   `config migrate`, the state file, rollback
 - [history-format.md](history-format.md) — the operation history: the
   JSON Lines format, what each command records, damage and rotation
+- [execution.md](execution.md) — time limits, signals, retries, hooks
+  and the environment every child program gets
 
 ## Quality & operations
 

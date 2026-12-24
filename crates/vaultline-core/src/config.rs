@@ -18,9 +18,10 @@ use serde::Deserialize;
 use crate::error::{ErrorKind, Result, ValidationError, VaultlineError, Warning};
 use crate::model::{
     Application, CaptureSemantics, ConfigRef, ConsistencyStrategy, DEFAULT_POLICY, Database,
-    DatabaseConnection, DatabaseType, DumpFormat, FileSource, FtpTls, GitCapture, GitSource,
-    Policy, Quiesce, RestoreProcedure, RestoreStep, RetentionPolicy, Source, SourceKind,
-    StorageKind, StorageTarget, VerificationLevel, VerificationPolicy, Volume, component_key,
+    DatabaseConnection, DatabaseType, DumpFormat, Execution, FileSource, FtpTls, GitCapture,
+    GitSource, Hook, Hooks, OnFailure, Policy, Quiesce, RestoreProcedure, RestoreStep,
+    RetentionPolicy, Retry, Source, SourceKind, StorageKind, StorageTarget, VerificationLevel,
+    VerificationPolicy, Volume, component_key,
 };
 
 /// The newest configuration version this build reads (DECISIONS §5).
@@ -83,6 +84,41 @@ pub struct WirePolicy {
     pub schedule: Option<String>,
     pub retention: WireRetention,
     pub verification: WireVerification,
+    /// The limit on the restic backup step (`30s`, `10m`, `2h`).
+    #[serde(default)]
+    pub timeout: Option<String>,
+    #[serde(default)]
+    pub retry: Option<WireRetry>,
+    #[serde(default)]
+    pub hooks: Option<WireHooks>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRetry {
+    #[serde(default)]
+    pub attempts: Option<u32>,
+    #[serde(default)]
+    pub backoff: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireHooks {
+    #[serde(default)]
+    pub pre: Vec<WireHook>,
+    #[serde(default)]
+    pub post: Vec<WireHook>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireHook {
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub timeout: Option<String>,
+    #[serde(default)]
+    pub on_failure: Option<OnFailure>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -117,6 +153,8 @@ pub struct WireQuiesce {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +204,8 @@ pub struct WireDatabase {
     /// the application's default policy.
     #[serde(default)]
     pub policy: Option<String>,
+    #[serde(default)]
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,6 +348,8 @@ pub struct WireAppCheck {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub timeout: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -397,6 +439,43 @@ fn is_absolute_host_path(path: &str) -> bool {
 
 /// Validate a parsed configuration file. **Every** failure is collected —
 /// callers print the whole list, never just the first.
+/// A duration as written in the configuration: a positive whole number
+/// of seconds, minutes or hours (`30s`, `10m`, `2h`), in seconds.
+pub fn parse_duration(text: &str) -> std::result::Result<u64, String> {
+    let bad = || {
+        format!("\"{text}\" is not a duration: write a whole number with s, m or h (30s, 10m, 2h)")
+    };
+    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    let factor = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return Err(bad()),
+    };
+    match number.parse::<u64>() {
+        Ok(n) if n > 0 && number.bytes().all(|b| b.is_ascii_digit()) => {
+            n.checked_mul(factor).ok_or_else(bad)
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// Parse an optional duration field, recording an error at `path`.
+fn duration_field(
+    value: Option<&String>,
+    path: impl Into<String>,
+    errors: &mut Vec<ValidationError>,
+) -> Option<u64> {
+    let text = value?;
+    match parse_duration(text) {
+        Ok(secs) => Some(secs),
+        Err(message) => {
+            errors.push(ValidationError::new(path, message));
+            None
+        }
+    }
+}
+
 pub fn validate(config: ConfigFile) -> ValidationOutcome {
     let mut errors: Vec<ValidationError> = Vec::new();
     let mut warnings: Vec<Warning> = Vec::new();
@@ -421,6 +500,24 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                 format!("version {version} does not exist (the versions are 1 and {CONFIG_VERSION})")
             },
         ));
+    }
+
+    // Step limits on components (D-5).
+    for (i, s) in app.sources.files.iter().enumerate() {
+        if let Some(q) = &s.quiesce {
+            duration_field(
+                q.timeout.as_ref(),
+                format!("application.sources.files[{i}].quiesce.timeout"),
+                &mut errors,
+            );
+        }
+    }
+    for (i, db) in app.databases.iter().enumerate() {
+        duration_field(
+            db.timeout.as_ref(),
+            format!("application.databases[{i}].timeout"),
+            &mut errors,
+        );
     }
 
     // Capture targets: an application with nothing to back up is a mistake.
@@ -838,6 +935,7 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                 schedule: policy.schedule.as_ref(),
                 retention: &policy.retention,
                 verification: &policy.verification,
+                policy: Some(policy),
             });
         }
         if let Some(name) = app
@@ -911,6 +1009,7 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                 schedule: app.schedule.as_ref(),
                 retention,
                 verification,
+                policy: None,
             });
         }
     }
@@ -1053,6 +1152,8 @@ struct PolicyInput<'a> {
     schedule: Option<&'a String>,
     retention: &'a WireRetention,
     verification: &'a WireVerification,
+    /// `timeout`, `retry`, `hooks` (version 2 policies only).
+    policy: Option<&'a WirePolicy>,
 }
 
 /// A component that can name a policy.
@@ -1191,7 +1292,13 @@ fn validate_policy(
                 "must not be empty",
             ));
         }
+        duration_field(check.timeout.as_ref(), format!("{path}.timeout"), errors);
     }
+
+    let execution = input
+        .policy
+        .map(|policy| validate_execution(policy, base, errors))
+        .unwrap_or_default();
 
     // L6 requires a rehearsal root: the full recovery rehearsal needs a
     // scratch destination the definition declares as such.
@@ -1207,6 +1314,7 @@ fn validate_policy(
     Some(Policy {
         name: input.name.clone(),
         schedule: input.schedule.cloned(),
+        execution,
         retention,
         verification: VerificationPolicy {
             level: level.expect("checked above"),
@@ -1219,10 +1327,73 @@ fn validate_policy(
                     name: check.name.clone(),
                     command: check.command.clone(),
                     args: check.args.clone(),
+                    timeout_secs: check
+                        .timeout
+                        .as_deref()
+                        .map(|t| parse_duration(t).expect("validated")),
                 })
                 .collect(),
         },
     })
+}
+
+/// A policy's `timeout`, `retry` and `hooks` (D-5).
+fn validate_execution(
+    policy: &WirePolicy,
+    base: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Execution {
+    let mut execution = Execution {
+        timeout_secs: duration_field(policy.timeout.as_ref(), format!("{base}.timeout"), errors),
+        ..Execution::default()
+    };
+    if let Some(retry) = &policy.retry {
+        let attempts = retry.attempts.unwrap_or(Retry::default().attempts);
+        if !(1..=10).contains(&attempts) {
+            errors.push(ValidationError::new(
+                format!("{base}.retry.attempts"),
+                "must be between 1 and 10",
+            ));
+        }
+        execution.retry = Retry {
+            attempts,
+            backoff_secs: duration_field(
+                retry.backoff.as_ref(),
+                format!("{base}.retry.backoff"),
+                errors,
+            )
+            .unwrap_or(Retry::default().backoff_secs),
+        };
+    }
+    let hooks = policy.hooks.as_ref();
+    let mut hooks_of = |phase: &str, wire: &[WireHook]| -> Vec<Hook> {
+        wire.iter()
+            .enumerate()
+            .map(|(i, hook)| {
+                let path = format!("{base}.hooks.{phase}[{i}]");
+                if hook.command.first().is_none_or(|c| c.is_empty()) {
+                    errors.push(ValidationError::new(
+                        format!("{path}.command"),
+                        "must name a program: an argv list such as [\"/usr/local/bin/notify\", \"--done\"]",
+                    ));
+                }
+                Hook {
+                    command: hook.command.clone(),
+                    timeout_secs: duration_field(
+                        hook.timeout.as_ref(),
+                        format!("{path}.timeout"),
+                        errors,
+                    ),
+                    on_failure: hook.on_failure.unwrap_or_default(),
+                }
+            })
+            .collect()
+    };
+    execution.hooks = Hooks {
+        pre: hooks_of("pre", hooks.map_or(&[][..], |h| &h.pre)),
+        post: hooks_of("post", hooks.map_or(&[][..], |h| &h.post)),
+    };
+    execution
 }
 
 /// The result of [`migrate`].
@@ -1495,6 +1666,10 @@ fn convert(
                 quiesce: s.quiesce.as_ref().map(|q| Quiesce {
                     command: q.command.clone(),
                     args: q.args.clone(),
+                    timeout_secs: q
+                        .timeout
+                        .as_deref()
+                        .map(|t| parse_duration(t).expect("validated")),
                 }),
             }),
         });
@@ -1545,6 +1720,10 @@ fn convert(
                     WireDumpFormat::Sql => DumpFormat::Sql,
                 },
             },
+            timeout_secs: db
+                .timeout
+                .as_deref()
+                .map(|t| parse_duration(t).expect("validated")),
         })
         .collect();
 
@@ -1610,6 +1789,7 @@ fn convert(
         storage,
         retention: default.retention,
         verification: default.verification,
+        execution: default.execution,
         rehearsal: app
             .rehearsal
             .as_ref()
@@ -2832,6 +3012,84 @@ application:
         assert!(app.policy_view("weekly").is_none());
         assert_eq!(app.policy_views(None).expect("views").len(), 2);
         assert!(app.policy_views(Some("weekly")).is_err());
+    }
+
+    // --- Bounded execution (D-5) ---
+
+    #[test]
+    fn durations_parse_as_written_and_refuse_the_rest() {
+        assert_eq!(parse_duration("30s"), Ok(30));
+        assert_eq!(parse_duration("10m"), Ok(600));
+        assert_eq!(parse_duration("2h"), Ok(7200));
+        for bad in [
+            "",
+            "0s",
+            "10",
+            "1.5m",
+            "-1s",
+            "+5s",
+            "1d",
+            "m",
+            " 5s",
+            "99999999999999999999h",
+        ] {
+            assert!(parse_duration(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn policy_execution_converts() {
+        let yaml = V2.replace(
+            "      verification: { level: 2 }\n",
+            "      verification: { level: 2 }\n      timeout: 2h\n      retry: { attempts: 3, backoff: 1m }\n      hooks:\n        pre:\n          - { command: [/usr/local/bin/notify, start], timeout: 30s }\n        post:\n          - { command: [notify], on_failure: continue }\n",
+        );
+        let app = validate(parse_str(&yaml).expect("parse"))
+            .application
+            .expect("valid");
+        let nightly = app.policy_view("nightly").expect("view");
+        let ex = &nightly.execution;
+        assert_eq!(ex.timeout_secs, Some(7200));
+        assert_eq!((ex.retry.attempts, ex.retry.backoff_secs), (3, 60));
+        assert_eq!(ex.hooks.pre[0].command, ["/usr/local/bin/notify", "start"]);
+        assert_eq!(ex.hooks.pre[0].timeout_secs, Some(30));
+        assert_eq!(ex.hooks.pre[0].on_failure, OnFailure::Abort, "the default");
+        assert_eq!(ex.hooks.post[0].on_failure, OnFailure::Continue);
+        // Defaults: one attempt, no limit, no hooks.
+        let hourly = app.policy_view("hourly").expect("view");
+        assert_eq!(hourly.execution.retry.attempts, 1);
+        assert_eq!(hourly.execution.timeout_secs, None);
+        assert!(hourly.execution.hooks.pre.is_empty());
+    }
+
+    #[test]
+    fn bad_execution_fields_are_each_reported() {
+        let yaml = V2.replace(
+            "      verification: { level: 2 }\n",
+            "      verification: { level: 2 }\n      timeout: soon\n      retry: { attempts: 11, backoff: 0s }\n      hooks:\n        pre:\n          - { command: [] }\n          - { command: [x], timeout: 5x }\n",
+        );
+        let errors = errors_of(&yaml);
+        for expected in [
+            "policies[0].timeout",
+            "policies[0].retry.attempts",
+            "policies[0].retry.backoff",
+            "policies[0].hooks.pre[0].command",
+            "policies[0].hooks.pre[1].timeout",
+        ] {
+            assert!(
+                errors.iter().any(|e| e.contains(expected)),
+                "{expected} missing from {errors:?}"
+            );
+        }
+        // A bare number has no unit: refused at parse time, with its path.
+        let bare = V2.replace(
+            "      verification: { level: 2 }\n",
+            "      verification: { level: 2 }\n      timeout: 30\n",
+        );
+        let err = parse_str(&bare).expect_err("bare number");
+        assert!(
+            format!("{err:?}").contains("policies[0].timeout"),
+            "{err:?}"
+        );
     }
 
     #[test]

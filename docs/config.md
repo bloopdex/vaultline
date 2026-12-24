@@ -42,7 +42,9 @@ application:
         # policy: nightly        # optional: the policy (default_policy otherwise)
         excludes: ["**/*.tmp"]       # relative patterns apply under
                                      # THIS source's paths only
-        # quiesce: { command: sync, args: [] }   # optional, shell-free argv
+        # quiesce: { command: sync, args: [], timeout: 10m }
+        #                          # optional, shell-free argv; timeout
+        #                          # defaults to 10m (docs/execution.md)
     git:
       - name: code
         remote: "https://example.com/thornwa.git"
@@ -61,6 +63,8 @@ application:
       consistency:
         logical:
           format: custom         # custom (-Fc) | sql
+      # timeout: 1h              # optional limit for the dump (none by
+      #                          # default; docs/execution.md)
   # sqlite databases use `path: /srv/app/app.db` instead of `url_env`
   # and require `format: sql` (the backup API produces plain SQL).
 
@@ -150,6 +154,20 @@ application:
         #   - name: pg-integrity
         #     command: psql      # shell-free argv — never a shell string
         #     args: ["-c", "SELECT 1"]
+        #     timeout: 10m       # the default
+      # --- execution (docs/execution.md) — all optional ---
+      # timeout: 2h              # limit for the restic backup (none by default)
+      # retry:                   # transient failures only (lock-busy)
+      #   attempts: 3            # 1..=10; default 1 (no retry)
+      #   backoff: 30s           # first wait, doubled each time; default 30s
+      # hooks:                   # argv only, no shell; secrets removed
+      #   pre:                   # before the backup
+      #     - command: ["/usr/local/bin/maintenance-mode", "on"]
+      #       timeout: 1m        # default 10m
+      #       on_failure: abort  # abort (default: the backup does not run)
+      #                          # | continue
+      #   post:                  # after it; never changes its result
+      #     - command: ["/usr/local/bin/notify"]
     # - name: hourly             # a second policy; components join it
     #   schedule: "0 * * * *"    # with `policy: hourly`
     #   retention: { keep_last: 48 }
@@ -304,6 +322,11 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
   UTC and the generated timers carry `OnCalendar=… UTC`, whatever the
   host's local zone
 - app checks: unique names, non-empty `command` (args are argv)
+- durations (`timeout` on a policy, hook, quiesce command, database or
+  app check; `retry.backoff`): a whole number above zero followed by
+  `s`, `m` or `h`. A bare number is refused when the file is parsed
+- retry (per policy): `attempts` 1–10
+- hooks (per policy): `command` non-empty, its first element a program
 - L6 requires `application.rehearsal.target` (non-empty)
 - restore: every step's referenced source/database/volume must exist in
   the definition; `restore_files` targets, `restore_database` targets

@@ -17,7 +17,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use tempfile::TempDir;
 use tracing::info;
@@ -39,6 +38,7 @@ pub struct Capture {
 /// (which the caller adds to the restic backup) and the snapshot metadata
 /// that records exactly how the dump was made.
 pub fn capture_database(db: &Database) -> Result<Capture> {
+    let timeout = db.timeout_secs.map(std::time::Duration::from_secs);
     let staging = tempfile::tempdir().map_err(|e| {
         VaultlineError::with_source(
             ErrorKind::Io,
@@ -55,7 +55,7 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
             let conninfo = resolve_connection_string(&db.connection)?;
             let parsed = parse_conninfo(&conninfo)?;
             let dump_path = staging.path().join(format!("{}.dump", db.name));
-            capture_postgresql(&db.name, &parsed, &dump_path)?;
+            capture_postgresql(&db.name, &parsed, &dump_path, timeout)?;
             (
                 dump_path,
                 DatabaseSnapshotMeta {
@@ -71,7 +71,7 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
             let conninfo = resolve_connection_string(&db.connection)?;
             let parsed = parse_conninfo(&conninfo)?;
             let dump_path = staging.path().join(format!("{}.sql", db.name));
-            capture_mysql(&db.name, &parsed, &dump_path)?;
+            capture_mysql(&db.name, &parsed, &dump_path, timeout)?;
             (
                 dump_path,
                 DatabaseSnapshotMeta {
@@ -95,7 +95,7 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
                 ));
             };
             let dump_path = staging.path().join(format!("{}.db", db.name));
-            capture_sqlite(&db.name, path, &dump_path)?;
+            capture_sqlite(&db.name, path, &dump_path, timeout)?;
             (
                 dump_path,
                 DatabaseSnapshotMeta {
@@ -534,18 +534,23 @@ impl PgPassfile {
 
 /// PostgreSQL: dump to the staging file via stdout capture; authentication
 /// through a temporary PGPASSFILE so the password never reaches argv.
-fn capture_postgresql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<()> {
+fn capture_postgresql(
+    name: &str,
+    conn: &ConnInfo,
+    dump_path: &Path,
+    timeout: Option<std::time::Duration>,
+) -> Result<()> {
     let pg_dump = locate_tool("VAULTLINE_PGDUMP", "pg_dump")?;
     let auth = PgPassfile::for_conninfo(conn)?;
     info!(database = name, tool = %pg_dump.display(), "running pg_dump");
-    let mut command = Command::new(&pg_dump);
+    let mut command = crate::process::Cmd::new(&pg_dump);
     command
         .args(["--format=custom", "--dbname"])
         .arg(conn.sanitized());
     if let Some(passfile) = &auth {
         command.env("PGPASSFILE", passfile.path());
     }
-    let output = command.output().map_err(|e| {
+    let output = command.timeout(timeout).output_or(|e| {
         VaultlineError::with_source(
             ErrorKind::Operational,
             format!(
@@ -589,9 +594,14 @@ fn capture_postgresql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<(
 
 /// MySQL/MariaDB: `mysqldump` with the transactional consistency flags;
 /// the password travels in MYSQL_PWD, never argv.
-fn capture_mysql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<()> {
+fn capture_mysql(
+    name: &str,
+    conn: &ConnInfo,
+    dump_path: &Path,
+    timeout: Option<std::time::Duration>,
+) -> Result<()> {
     let mysqldump = locate_tool("VAULTLINE_MYSQLDUMP", "mysqldump")?;
-    let mut command = Command::new(&mysqldump);
+    let mut command = crate::process::Cmd::new(&mysqldump);
     command.args([
         "--single-transaction",
         "--routines",
@@ -620,7 +630,7 @@ fn capture_mysql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<()> {
         command.arg(dbname);
     }
     info!(database = name, tool = %mysqldump.display(), "running mysqldump");
-    let output = command.output().map_err(|e| {
+    let output = command.timeout(timeout).output_or(|e| {
         VaultlineError::with_source(
             ErrorKind::Operational,
             format!(
@@ -650,7 +660,12 @@ fn capture_mysql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<()> {
 
 /// SQLite: the CLI's `.backup` meta-command — the Online Backup API,
 /// consistent even under WAL mode (unlike `cp`).
-fn capture_sqlite(name: &str, db_path: &str, dump_path: &Path) -> Result<()> {
+fn capture_sqlite(
+    name: &str,
+    db_path: &str,
+    dump_path: &Path,
+    timeout: Option<std::time::Duration>,
+) -> Result<()> {
     // sqlite3 CREATES a missing database on open: a typo'd or moved path
     // backed up an empty database and left an empty file at the live
     // path (audit H4). Only an existing regular file is captured.
@@ -676,11 +691,11 @@ fn capture_sqlite(name: &str, db_path: &str, dump_path: &Path) -> Result<()> {
     }
     let sqlite3 = locate_tool("VAULTLINE_SQLITE3", "sqlite3")?;
     info!(database = name, tool = %sqlite3.display(), "running sqlite3 .backup");
-    let output = Command::new(&sqlite3)
+    let output = crate::process::Cmd::new(&sqlite3)
         .arg(db_path)
         .arg(format!(".backup '{}'", dump_path.display()))
-        .output()
-        .map_err(|e| {
+        .timeout(timeout)
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!(

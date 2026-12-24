@@ -63,12 +63,37 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   `running` from `interrupted (unclosed)` by the state lock, which now
   names the operation it is recording. A successful operation whose
   history cannot be written exits 3 (`history-io`).
+- **Bounded execution** ([docs/execution.md](docs/execution.md)).
+  - Every program Vaultline starts runs through one helper: a time
+    limit, SIGTERM, a grace period (30 s,
+    `VAULTLINE_STOP_GRACE_SECONDS`), then kill. A limit reached exits 9
+    (`timeout`).
+  - SIGTERM and Ctrl-C stop the running program, run the cleanup,
+    record `interrupted` in the history, release the lock and exit 130,
+    whatever restic's own exit code. A second signal exits at once.
+  - Per policy: `timeout` for the restic backup, `retry` (`attempts`,
+    `backoff`) for lock-busy failures, each attempt its own history
+    operation, and `pre`/`post` hooks: argv only, no secrets in their
+    environment, `on_failure: abort | continue`, `VAULTLINE_OPERATION_ID`
+    and `VAULTLINE_OUTCOME`, results and output in the history.
+  - `timeout` on a database dump, a quiesce rule and an app check.
+  - `vaultline history --json` shows each operation's `attempt` and
+    `reasons`.
 - **`vaultline config migrate`** converts a 2.x (version 1) file:
   preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
   ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
   validate` is `vaultline validate`.
 
 ### Changed
+- **Quiesce commands and app checks stop after 10 minutes** by default
+  (exit 9). They had no limit.
+- **Child programs get a scrubbed environment**: every `RESTIC_*` and
+  `RCLONE_*` variable except a tuning list, and the AWS key variables,
+  are removed ([docs/migration-3.0.md](docs/migration-3.0.md#5-time-limits-signals-and-the-child-environment)).
+  Children read an empty standard input.
+- SIGTERM or Ctrl-C ends a command with exit 130 after cleanup: a
+  pause-first container is unpaused and staged dumps are deleted. The
+  process used to end at once, leaving both behind.
 - The documentation gave the Linux state directory as
   `~/.local/state/vaultline`; it is `~/.local/share/vaultline` (the
   platform data directory). The code did not change.

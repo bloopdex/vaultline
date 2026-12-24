@@ -51,7 +51,76 @@ pub struct Application {
     /// [`component_key`].
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub component_policies: std::collections::BTreeMap<String, String>,
+    /// How this policy's backup runs: limit, retries, hooks (D-5).
+    #[serde(default)]
+    pub execution: Execution,
 }
+
+/// How a policy's backup runs (D-5). The defaults are 2.x behavior: no
+/// limit on restic, one attempt, no hooks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Execution {
+    /// The limit on the restic backup step, in seconds.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub retry: Retry,
+    #[serde(default)]
+    pub hooks: Hooks,
+}
+
+/// Retries of a backup that failed for a transient reason
+/// (`lock-busy`, `storage-io`, `network`) before producing a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    /// Attempts in all, the first included.
+    pub attempts: u32,
+    /// The wait before the second attempt; it doubles for each next one.
+    pub backoff_secs: u64,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            attempts: 1,
+            backoff_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hooks {
+    #[serde(default)]
+    pub pre: Vec<Hook>,
+    #[serde(default)]
+    pub post: Vec<Hook>,
+}
+
+/// A command run before or after a policy's backup: argv, never a shell
+/// string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hook {
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub on_failure: OnFailure,
+}
+
+/// What a failed hook does to its backup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFailure {
+    /// A failed pre hook stops the backup; a failed post hook is
+    /// recorded (the backup already happened).
+    #[default]
+    Abort,
+    /// The failure is recorded and the backup goes on.
+    Continue,
+}
+
+/// The default limit on hooks, quiesce rules and app checks (D-5).
+pub const DEFAULT_HOOK_TIMEOUT_SECS: u64 = 600;
 
 /// The policy name of a v1 configuration and of 2.x snapshots.
 pub const DEFAULT_POLICY: &str = "default";
@@ -70,6 +139,8 @@ pub struct Policy {
     pub schedule: Option<String>,
     pub retention: RetentionPolicy,
     pub verification: VerificationPolicy,
+    #[serde(default)]
+    pub execution: Execution,
 }
 
 /// The key of a component in [`Application::component_policies`]:
@@ -111,6 +182,7 @@ impl Application {
             view.schedule = policy.schedule.clone();
             view.retention = policy.retention;
             view.verification = policy.verification.clone();
+            view.execution = policy.execution.clone();
         }
         let is_default = name == self.policy;
         view.policy = name.to_string();
@@ -203,6 +275,9 @@ pub struct Quiesce {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Seconds; [`DEFAULT_HOOK_TIMEOUT_SECS`] when absent.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,6 +314,10 @@ pub struct Database {
     pub kind: DatabaseType,
     pub connection: DatabaseConnection,
     pub consistency: ConsistencyStrategy,
+    /// The limit on the dump, in seconds. None by default: a large dump
+    /// can take hours.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +509,9 @@ pub struct AppCheck {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Seconds; [`DEFAULT_HOOK_TIMEOUT_SECS`] when absent.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 /// The verification levels — the product's central distinction between
@@ -644,6 +726,7 @@ mod tests {
                 consistency: ConsistencyStrategy::LogicalDump {
                     format: DumpFormat::Custom,
                 },
+                timeout_secs: None,
             }],
             volumes: vec![Volume {
                 name: "thornwa_pgdata".to_string(),
@@ -672,12 +755,14 @@ mod tests {
                     name: "pg-integrity".to_string(),
                     command: "psql".to_string(),
                     args: vec!["-c".to_string(), "SELECT 1".to_string()],
+                    timeout_secs: None,
                 }],
             },
             rehearsal: None,
             policy: "default".to_string(),
             policies: Vec::new(),
             component_policies: Default::default(),
+            execution: Default::default(),
             restore: RestoreProcedure {
                 steps: vec![
                     RestoreStep::RestoreFiles {

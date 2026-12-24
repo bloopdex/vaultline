@@ -8,7 +8,6 @@
 //! projection. Neither command mutates anything.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chrono::Utc;
 
@@ -62,7 +61,7 @@ struct Check {
 
 /// Run `<tool> --version`; success = the tool exists and runs.
 fn probe_version(tool: &std::path::Path) -> std::result::Result<String, String> {
-    let output = Command::new(tool)
+    let output = crate::process::Cmd::new(tool)
         .arg("--version")
         .output()
         .map_err(|e| format!("cannot start {}: {e}", tool.display()))?;

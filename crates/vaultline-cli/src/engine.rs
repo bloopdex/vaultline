@@ -13,9 +13,9 @@
 //!   ignored); a missing or malformed *summary* line is an operational
 //!   failure, never a crash
 
+use crate::process::Cmd;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 
 use serde_json::Value;
 
@@ -123,10 +123,9 @@ impl Restic {
 
     /// The first line of `restic version`.
     pub fn version_line(&self) -> Result<String> {
-        let output = Command::new(&self.bin)
+        let output = crate::process::Cmd::new(&self.bin)
             .arg("version")
-            .output()
-            .map_err(|e| self.spawn_error(e))?;
+            .output_or(|e| self.spawn_error(e))?;
         if !output.status.success() {
             return Err(VaultlineError::categorized(
                 ErrorKind::Operational,
@@ -194,8 +193,7 @@ impl Restic {
             .arg("-r")
             .arg(repo)
             .arg("init")
-            .output()
-            .map_err(|e| self.spawn_error(e))?;
+            .output_or(|e| self.spawn_error(e))?;
         if output.status.success() {
             return Ok(());
         }
@@ -231,7 +229,7 @@ impl Restic {
         command.arg("-r").arg(repo);
         command.args(fixed);
         command.args(values);
-        command.output().map_err(|e| self.spawn_error(e))
+        command.output_or(|e| self.spawn_error(e))
     }
 
     /// List the engine's snapshots (`snapshots --json`). The output is a
@@ -361,8 +359,10 @@ impl Restic {
         tags: &[String],
         extra_envs: &[(String, String)],
         opts: &[String],
+        timeout: Option<std::time::Duration>,
     ) -> Result<BackupSummary> {
         let mut command = self.command(password, extra_envs, opts);
+        command.timeout(timeout);
         command.arg("-r").arg(repo).args(["--json", "backup"]);
         for exclude in excludes {
             command.arg("--exclude").arg(exclude);
@@ -371,7 +371,7 @@ impl Restic {
             command.arg("--tag").arg(tag);
         }
         command.arg("--").args(paths);
-        let output = command.output().map_err(|e| self.spawn_error(e))?;
+        let output = command.output_or(|e| self.spawn_error(e))?;
         // Exit 3: "at least one source file could not be read" — restic
         // still wrote the snapshot (its summary is on stdout). It is a
         // real, incomplete snapshot, never "repository does not exist".
@@ -426,8 +426,7 @@ impl Restic {
             .arg("-r")
             .arg(repo)
             .arg("check")
-            .output()
-            .map_err(|e| self.spawn_error(e))?;
+            .output_or(|e| self.spawn_error(e))?;
         self.ensure_success(&output)
     }
 
@@ -504,8 +503,8 @@ impl Restic {
         Ok(locks)
     }
 
-    fn command(&self, password: &str, extra_envs: &[(String, String)], opts: &[String]) -> Command {
-        let mut command = Command::new(&self.bin);
+    fn command(&self, password: &str, extra_envs: &[(String, String)], opts: &[String]) -> Cmd {
+        let mut command = crate::process::Cmd::new(&self.bin);
         // The password is an environment variable for restic, not argv.
         command.env("RESTIC_PASSWORD", password);
         // restic prefers a password file or command over RESTIC_PASSWORD:

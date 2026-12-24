@@ -161,6 +161,13 @@ exits 3 (`partial`) naming the failed groups when at least one
 snapshot was recorded, and with the first failure's own code when none
 was.
 
+**Execution** ([execution.md](execution.md)). A policy's `pre` hooks
+run before its backup and its `post` hooks after it; a failed `pre`
+hook with `on_failure: abort` stops the backup (exit 1, `hook-failed`).
+The policy's `timeout` limits the restic backup (exit 9, `timeout`).
+With `retry`, a `lock-busy` failure is retried after a doubling wait,
+and each attempt is its own history operation.
+
 The state directory is `VAULTLINE_STATE_DIR`, else the platform data
 directory (`~/.local/share/vaultline` on Linux). A lockfile refuses
 concurrent runs — with stale-lock recovery: a lock whose recorded
@@ -332,9 +339,9 @@ stderr. Exit 0.
 
 `--json` (`vaultline.history/1`): `application`, `exists` (false
 before anything was recorded), `operations` (each with `op`, `kind`,
-`policy`, `status`, `started_at`, `ended_at`, `imported`, `exit_code`,
-`category`, `message`, `duration_ms`, `level_reached`,
-`snapshot_ids`), `problems` (the warnings) and `skipped`
+`policy`, `status`, `started_at`, `ended_at`, `imported`, `attempt`,
+`exit_code`, `category`, `message`, `duration_ms`, `level_reached`,
+`snapshot_ids`, `reasons`), `problems` (the warnings) and `skipped`
 (`malformed`, `torn_tail`, `newer_schema`).
 
 A command whose operation succeeded but whose history could not be
@@ -572,6 +579,19 @@ is an explicit `--now`.
 
 - `--log-format json|pretty` (default `json`, also `VAULTLINE_LOG_FORMAT`)
 - `-h/--help`, `-V/--version`
+
+## Signals and time limits
+
+Every command handles SIGTERM and SIGINT (Ctrl-C; on Windows also
+Ctrl-Break and closing the console). The program running at that moment
+is stopped, cleanup runs, the history records `interrupted`, and the
+command exits 130. A second signal exits 130 at once, without cleanup.
+
+A program that reaches its time limit is stopped the same way, and the
+command exits 9 (`timeout`). Stopping sends SIGTERM, waits 30 seconds
+(`VAULTLINE_STOP_GRACE_SECONDS` changes it), then kills; on Windows the
+program is terminated at once. Limits, defaults and the environment a
+child gets are in [execution.md](execution.md).
 
 ## Engine and tool requirements
 

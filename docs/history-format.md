@@ -33,7 +33,7 @@ line:
 
 | Event | Other fields |
 |---|---|
-| `started` | `policy`?, `vaultline_version`, `attempt` (1), `repaired_bytes`? |
+| `started` | `policy`?, `vaultline_version`, `attempt` (1, or the retry attempt), `repaired_bytes`? |
 | `finished` | `outcome`, `exit_code`, `category`?, `message`?, `duration_ms`, `level_reached`?, `snapshot_ids`, `counts`?, `reasons`? |
 | `closed` | `outcome: "interrupted"`, `message`, `closed_by` (the op id of the run that closed it) |
 | `imported` | `outcome: "success"`, `snapshot_ids`, `source: "state-v1"` |
@@ -52,7 +52,7 @@ failed.
 
 | Command | `kind` | Notes |
 |---|---|---|
-| `backup run` | `backup` | one operation per policy group, with `policy`; `snapshot_ids` holds the snapshot, `level_reached` 1 or 2 |
+| `backup run` | `backup` | one operation per policy group and attempt, with `policy`; `snapshot_ids` holds the snapshot, `level_reached` 1 or 2; `reasons` holds each hook's result ([execution.md](execution.md#hooks)) |
 | `backup verify` | `verify` | with `policy`; the snapshot verified and the level reached |
 | `backup prune` | `prune-preview` | without `--apply` |
 | `backup prune --apply` | `prune` | |

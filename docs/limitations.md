@@ -195,29 +195,35 @@ ADR-008 amendments). What remains:
   version 11 server fails this way; client 18 against an 18 server
   passes (`postgresql_restore_round_trip`, run 50053037416).
 
-## A signal leaves pause-first containers paused and dumps on disk
+## A second signal or SIGKILL skips cleanup
 
-- **What is missing**: signal handling. SIGTERM or Ctrl-C (a manual
-  stop, a systemd stop or timeout) ends Vaultline without its cleanup.
-- **Why**: the cleanup runs when a capture finishes or fails (the
-  pause guard unpauses on drop; staging directories are deleted on
-  drop), and a signal skips it. Handling signals safely needs
-  cancellation through every subprocess, which is 3.0 work (design
-  D-5), not a patch.
+- **What is missing**: cleanup after a forced stop. The first SIGTERM
+  or Ctrl-C stops the running program and runs the normal cleanup
+  ([execution.md](execution.md#signals)). A second signal exits at
+  once, and SIGKILL cannot be handled.
+- **Why**: a second signal is the way to stop a cleanup that hangs.
 - **What happens instead**: a pause-first writer container can stay
-  paused, and staged database dumps stay in the temporary directory
-  (created owner-only, 0700, on unix). The generated units are
-  `Type=oneshot`, which systemd never times out by default, so a
-  scheduled run is signalled only when it is stopped (manually, or at
-  shutdown).
+  paused, staged database dumps stay in the temporary directory
+  (created owner-only, 0700, on unix), the history keeps an unclosed
+  operation, and restic may keep its repository lock.
 - **How to recover**: `docker unpause <container>`; remove the
-  leftover `.tmp*` staging directories from the temporary directory.
-- **With restic 0.16.4** (Ubuntu 24.04's package), the SIGTERM also
-  kills restic without cleanup, and the repository stays locked: the
-  next run, `check` or prune fails as locked. restic 0.17 and newer
-  remove their lock on SIGTERM (observed on 0.16.4, 0.17.1, 0.18.1 and
-  0.20.0; `docs/3.0/probes/` on the 3.0 design branch). Recover with
-  `vaultline backup unlock`.
+  leftover `.tmp*` staging directories from the temporary directory;
+  `vaultline backup unlock`. The next operation closes the history
+  entry as interrupted.
+
+## On Windows a time limit stops only the direct child
+
+- **What is missing**: process-tree termination on Windows. When a
+  limit is reached or Ctrl-C arrives, Vaultline terminates the program
+  it started, but not the programs that program started.
+- **Why**: Windows has no SIGTERM, and terminating a whole tree needs
+  job objects, which Vaultline does not use.
+- **What happens instead**: restic and the dump tools are stopped. With
+  ftp storage, the rclone that restic started can keep running until
+  its connection ends. A hook or app check written as
+  `["cmd", "/C", ...]` or a script can leave its children running.
+- **How to avoid it**: point hooks and app checks at the program
+  itself, not at a shell wrapper.
 
 ## `backup list` shows snapshots a prune forgot
 
