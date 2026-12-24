@@ -38,6 +38,11 @@ OpenSSH client and the openssl CLI. Two rules keep the results honest:
   job installs pinned, checksum-verified restic 0.20.0, sqlite3 3.55.0
   and rclone 1.76.1, so every non-Docker test executes there too; the
   Docker suites need Linux containers and are reported as *ignored*.
+- **Engine versions.** The ubuntu job tests the distro restic (0.18.1
+  on ubuntu-latest), Windows 0.20.0. Two more ubuntu jobs repeat the
+  full Linux gate with pinned, checksum-verified restic **0.17.1** (the
+  floor proposed for 3.0) and **0.16.4** (Ubuntu 24.04 LTS's package).
+  A version without a job is untested.
 - **Tests that cannot exist on Windows are compiled out, not skipped**
   (`#[cfg(unix)]`), so they never count as passed there: the FTPS round
   trip against vsftpd (a Linux server), the direct named-volume capture
