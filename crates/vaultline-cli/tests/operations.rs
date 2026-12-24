@@ -641,7 +641,7 @@ fn stale_lock_is_refused_while_alive_and_reclaimed_when_dead() {
     fixture.envs(&mut cmd);
     cmd.assert()
         .failure()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("another vaultline process"));
 
     // The holder dies: the next run reclaims the stale lock and proceeds.
@@ -763,7 +763,7 @@ fn a_reused_pid_is_reclaimed_and_the_matching_holder_is_refused() {
         .arg(&fixture.config)
         .assert()
         .failure()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("another vaultline process"));
 
     let _ = holder.kill();
@@ -974,7 +974,7 @@ fn unlock_recovers_from_a_crashed_run_and_prune_works_again() {
         .arg(&fixture.config)
         .assert()
         .failure()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("locked by another restic process"))
         .stderr(predicate::str::contains("vaultline backup unlock"))
         .stderr(predicate::str::contains("password").not());
@@ -1109,7 +1109,7 @@ fn unlock_refuses_while_a_vaultline_operation_runs() {
     let _ = vaultline_run.wait();
     result
         .failure()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("another vaultline process"));
     assert_eq!(fixture.lock_count(), 1, "unlock touched the repository");
 }
@@ -1131,7 +1131,7 @@ fn unlock_with_a_wrong_password_never_prints_it() {
         .arg(&fixture.config)
         .assert()
         .failure()
-        .code(2)
+        .code(6) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("password was rejected"))
         .stderr(predicate::str::contains("application.storage.password_env"))
         .stderr(predicate::str::contains("wrong-Secret-UNIQUE-4410").not())
@@ -1150,7 +1150,7 @@ fn unlock_never_creates_a_missing_repository() {
     fixture
         .unlock()
         .failure()
-        .code(1)
+        .code(7) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("repository does not exist"));
     assert!(!fixture.repo.exists(), "unlock created the repository");
 }

@@ -695,15 +695,11 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
 
     if args.dry_run {
         if args.json {
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "application": app.name,
-                    "snapshot": snapshot.id,
-                    "steps": plan,
-                }))
-                .expect("plan serializes")
-            );
+            crate::output::json(serde_json::json!({
+                "application": app.name,
+                "snapshot": snapshot.id,
+                "steps": plan,
+            }));
         } else {
             println!(
                 "restore plan for snapshot {} ({}):",
@@ -816,21 +812,17 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
     }
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "application": app.name,
-                "snapshot": snapshot.id,
-                "files_restored": restored_files,
-                "databases_restored": restored_databases
-                    .iter()
-                    .map(|(name, _)| name.clone())
-                    .collect::<Vec<_>>(),
-                "volumes_restored": restored_volumes,
-                "duration_ms": duration_ms,
-            }))
-            .expect("serializes")
-        );
+        crate::output::json(serde_json::json!({
+            "application": app.name,
+            "snapshot": snapshot.id,
+            "files_restored": restored_files,
+            "databases_restored": restored_databases
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>(),
+            "volumes_restored": restored_volumes,
+            "duration_ms": duration_ms,
+        }));
     } else {
         println!("{summary}");
     }
@@ -1420,16 +1412,13 @@ fn restic_restore(
         )),
         // No per-item errors: a whole-run failure (password, lock, missing
         // snapshot) — the engine's classification names it.
-        RestoreOutcome::RunFailed => {
-            match output.status.code() {
-                Some(code) => Err(crate::engine::classify_failure(code, &output.stderr)
-                    .into_error(&output.stderr)),
-                None => Err(VaultlineError::new(
-                    ErrorKind::Operational,
-                    "restic was terminated by a signal",
-                )),
-            }
-        }
+        RestoreOutcome::RunFailed => match output.status.code() {
+            Some(code) => Err(crate::engine::classify_failure(code).into_error(&output.stderr)),
+            None => Err(VaultlineError::new(
+                ErrorKind::Operational,
+                "restic was terminated by a signal",
+            )),
+        },
     }
 }
 
@@ -2074,15 +2063,11 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
     metrics::emit_u64("restore_rehearsals_run", 1);
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "snapshot": snapshot.id,
-                "verification_level_reached": reached.to_number(),
-                "checks": checks,
-            }))
-            .expect("serializes")
-        );
+        crate::output::json(serde_json::json!({
+            "snapshot": snapshot.id,
+            "verification_level_reached": reached.to_number(),
+            "checks": checks,
+        }));
     } else {
         println!(
             "verification reached L{} for snapshot {}:",
@@ -2123,10 +2108,7 @@ pub fn run_inspect(args: BackupInspectArgs) -> Result<()> {
     let state = State::load(&crate::backup::state_dir()?.join("state.json"))?;
     let snapshot = select_snapshot(&state, &app.name, &args.snapshot)?;
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(snapshot).expect("snapshot serializes")
-        );
+        crate::output::json(serde_json::to_value(snapshot).expect("snapshot serializes"));
     } else {
         println!(
             "{}",

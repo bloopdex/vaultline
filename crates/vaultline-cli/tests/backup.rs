@@ -193,7 +193,7 @@ fn backup_run_json_output_contains_the_snapshot() {
 /// A missing password environment variable is a configuration error (2),
 /// before restic ever runs.
 #[test]
-fn missing_password_env_fails_fast_with_exit_2() {
+fn missing_password_env_fails_fast_with_exit_6() {
     let Some(mut cmd) = backup_cmd() else {
         skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
         return;
@@ -205,7 +205,7 @@ fn missing_password_env_fails_fast_with_exit_2() {
         .env_remove("VAULTLINE_TEST_PASSWORD")
         .env("VAULTLINE_STATE_DIR", fixture._dir.path().join("state"))
         .assert()
-        .code(2)
+        .code(6) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("VAULTLINE_TEST_PASSWORD"));
 }
 
@@ -234,7 +234,7 @@ fn wrong_password_maps_restic_exit_11() {
         .env("VAULTLINE_TEST_PASSWORD", "wrong-password")
         .env("VAULTLINE_STATE_DIR", fixture._dir.path().join("state"))
         .assert()
-        .code(2)
+        .code(6) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("password was rejected"))
         .stderr(predicate::str::contains("wrong-password").not());
 }
@@ -253,7 +253,7 @@ fn missing_restic_binary_fails_clearly() {
         .env("VAULTLINE_TEST_PASSWORD", "test-password")
         .env("VAULTLINE_STATE_DIR", fixture._dir.path().join("state"))
         .assert()
-        .code(1)
+        .code(8) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("does not exist"));
 }
 
@@ -297,7 +297,7 @@ fn concurrent_backup_is_refused_by_the_lock() {
         .env("VAULTLINE_TEST_PASSWORD", "test-password")
         .env("VAULTLINE_STATE_DIR", &state_dir)
         .assert()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("another vaultline process"));
 
     let _ = holder.kill();

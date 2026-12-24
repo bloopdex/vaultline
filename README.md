@@ -194,7 +194,10 @@ definition's databases need — docs/cli.md's tool table — and, for `ftp`
 storage only, an rclone binary: `apt install rclone`, or
 `VAULTLINE_RCLONE_BIN`).
 
-Exit codes: `0` success · `1` operational failure · `2` usage/config error.
+Exit codes: `0` success · `1` operational failure · `2` usage/config error ·
+`3` partial · `5` busy · `6` credentials · `7` repository missing · `8`
+restic missing or below 0.17.1 — the full table is in
+[docs/exit-codes.md](docs/exit-codes.md).
 Logs are JSON lines on stderr; stdout carries machine-readable command output.
 
 ## Documentation

@@ -62,7 +62,7 @@ vaultline validate [--config <path>] [--json]
 ```
 
 - `--config` — the file to validate (default `./vaultline.yml`)
-- `--json` — machine-readable result on stdout (exit code unchanged)
+- `--json` — machine-readable result on stdout, one document (exit code unchanged)
 
 `validate` enforces the same hardening as every command that parses a
 configuration: the removed-format refusal, existence, and the 10 MiB
@@ -354,9 +354,10 @@ operation that is stalled but not dead (a suspended VM, a network
 partition) could lose its lock, and a prune could then delete data that
 operation still expects.
 
-Exit codes: 0 when the repository is unlocked; 1 when locks remain,
-another Vaultline process runs, the repository is missing or
-unreachable; 2 for configuration errors, including a rejected password.
+Exit codes: 0 when the repository is unlocked; 1 when locks remain or
+the repository is unreachable; 5 when another Vaultline process runs;
+7 when the repository is missing; 6 for a missing or rejected password;
+2 for other configuration errors.
 Diagnostics never contain the password.
 
 #### Recovering from an interrupted run
@@ -484,16 +485,18 @@ travels through a temporary PGPASSFILE; MySQL through `MYSQL_PWD`).
 
 ## Exit codes
 
-| Code | Family | Meaning |
-|---|---|---|
-| 0 | success | the command completed |
-| 1 | operational | an operation started but could not complete (I/O, engine, network, internal invariant) |
-| 2 | usage/config | the invocation or the configuration is wrong — fix it and retry |
+The full table, the categories and the `--json` document are in
+[exit-codes.md](exit-codes.md). In short: 0 success, 1 operational
+failure, 2 usage or configuration, 3 partial, 4 verification failed,
+5 busy (a lock is held), 6 credentials, 7 repository missing,
+8 dependency (restic missing or below 0.17.1), 9 timeout, 10–12 `status`
+health, 130 interrupted.
 
 ## Output contract
 
 - **stdout** — machine-readable command output (the validate summary, the
-  `--json` payload).
+  `--json` payload: exactly one JSON document, see
+  [exit-codes.md](exit-codes.md)).
 - **stderr** — logs (JSON lines by default) and human diagnostics
   (errors, warnings).
 - Log level via `RUST_LOG` (default `vaultline=info`).

@@ -205,45 +205,22 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         }
     };
 
-    // restic (its version flag is a subcommand, not --version).
-    match Restic::locate() {
-        Ok(restic) => match Command::new(restic.bin_path())
-            .arg("version")
-            .output()
-            .map_err(|e| format!("cannot start {}: {e}", restic.bin_path().display()))
-            .and_then(|output| {
-                if output.status.success() {
-                    Ok(String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .next()
-                        .unwrap_or("(no version output)")
-                        .trim()
-                        .to_string())
-                } else {
-                    Err(format!(
-                        "{} failed to run (exit {:?})",
-                        restic.bin_path().display(),
-                        output.status.code()
-                    ))
-                }
-            }) {
-            Ok(version) => checks.push(Check {
-                name: "restic".to_string(),
-                status: CheckStatus::Ok,
-                detail: version,
-            }),
-            Err(message) => checks.push(Check {
-                name: "restic".to_string(),
-                status: CheckStatus::Error,
-                detail: message,
-            }),
+    // restic: present, and at or above the 3.0 floor (DECISIONS §9).
+    let restic_check = Restic::locate_unchecked()
+        .and_then(|restic| restic.version_line())
+        .and_then(|line| crate::engine::check_restic_version(&line).map(|_| line));
+    checks.push(match restic_check {
+        Ok(version) => Check {
+            name: "restic".to_string(),
+            status: CheckStatus::Ok,
+            detail: version,
         },
-        Err(e) => checks.push(Check {
+        Err(e) => Check {
             name: "restic".to_string(),
             status: CheckStatus::Error,
             detail: e.to_string(),
-        }),
-    }
+        },
+    });
 
     // Dump tools: one check per distinct engine kind declared; plus rclone,
     // which restic needs for ftp storage (ADR-011).
@@ -417,18 +394,14 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         .count();
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "healthy": errored == 0,
-                "checks": checks.iter().map(|c| serde_json::json!({
-                    "name": c.name,
-                    "status": c.status.as_str(),
-                    "detail": c.detail,
-                })).collect::<Vec<_>>(),
-            }))
-            .expect("checks serialize")
-        );
+        crate::output::json(serde_json::json!({
+            "healthy": errored == 0,
+            "checks": checks.iter().map(|c| serde_json::json!({
+                "name": c.name,
+                "status": c.status.as_str(),
+                "detail": c.detail,
+            })).collect::<Vec<_>>(),
+        }));
     } else {
         for check in &checks {
             println!(
@@ -511,9 +484,7 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
         .unwrap_or(0);
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
+        crate::output::json(serde_json::json!({
                 "application": app.name,
                 "storage": storage_label(&app.storage),
                 "snapshots": {
@@ -541,9 +512,7 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
                     "prune_runs": operations.prunes.len(),
                     "last_prune_at": operations.last_prune_at,
                 },
-            }))
-            .expect("status serializes")
-        );
+        }));
         return Ok(());
     }
 

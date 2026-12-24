@@ -179,8 +179,9 @@ pub fn state_dir() -> Result<PathBuf> {
 /// the definition. Never from the configuration file.
 pub fn resolve_password(app: &Application) -> Result<String> {
     std::env::var(&app.storage.password_env).map_err(|_| {
-        VaultlineError::new(
+        VaultlineError::categorized(
             ErrorKind::Config,
+            vaultline_core::error::Category::Credentials,
             format!(
                 "environment variable {} (application.storage.password_env) is not set — export it before backing up",
                 app.storage.password_env
@@ -456,8 +457,9 @@ fn rclone_program_opt(bin: &Path) -> Result<String> {
 
 fn resolve_env(name: &str) -> Result<String> {
     std::env::var(name).map_err(|_| {
-        VaultlineError::new(
+        VaultlineError::categorized(
             ErrorKind::Config,
+            vaultline_core::error::Category::Credentials,
             format!(
                 "environment variable {name} is not set (referenced by the storage configuration)"
             ),
@@ -1087,10 +1089,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         "backup INCOMPLETE"
     };
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&snapshot).expect("snapshot serializes")
-        );
+        crate::output::json(serde_json::to_value(&snapshot).expect("snapshot serializes"));
     } else {
         println!(
             "{verdict}: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
@@ -1105,8 +1104,9 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         metrics::emit_u64("backup_unreadable_items", snapshot.incomplete.len() as u64);
         // Recorded (it is a real snapshot holding everything else), but
         // never reported as success: the exit code says so.
-        return Err(VaultlineError::new(
+        return Err(VaultlineError::categorized(
             ErrorKind::Operational,
+            vaultline_core::error::Category::Partial,
             format!(
                 "the backup is INCOMPLETE: snapshot {} was recorded, but {} source item(s) could not be read (first: {}). Fix the access problem and back up again",
                 snapshot.id,
@@ -1128,10 +1128,7 @@ pub fn run_list(args: BackupListArgs) -> Result<()> {
         .unwrap_or(&[]);
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(snapshots).expect("snapshots serialize")
-        );
+        crate::output::json(serde_json::json!({ "snapshots": snapshots }));
         return Ok(());
     }
 
@@ -1423,7 +1420,8 @@ mod tests {
             *ftp_password_env = "VAULTLINE_TEST_SURELY_UNSET_FTP_PW".to_string();
         }
         let err = storage_envs(&app).expect_err("unset variable");
-        assert_eq!(err.exit_code(), 2);
+        // 3.0 contract (DECISIONS §4): a missing secret is `credentials`, exit 6.
+        assert_eq!(err.exit_code(), 6);
         assert!(
             err.to_string()
                 .contains("VAULTLINE_TEST_SURELY_UNSET_FTP_PW"),
@@ -1521,6 +1519,7 @@ mod tests {
         });
         let err = resolve_password(&app).expect_err("unset");
         assert!(err.to_string().contains("RESTIC_PASSWORD_THORNWA"));
-        assert_eq!(err.exit_code(), 2);
+        // 3.0 contract (DECISIONS §4): a missing secret is `credentials`, exit 6.
+        assert_eq!(err.exit_code(), 6);
     }
 }

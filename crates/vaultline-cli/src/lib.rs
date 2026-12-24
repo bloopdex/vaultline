@@ -9,6 +9,7 @@ pub mod engine;
 pub mod logging;
 pub mod metrics;
 pub mod ops;
+pub mod output;
 pub mod prune;
 pub mod restore;
 pub mod schedule;
@@ -19,18 +20,21 @@ pub mod unlock;
 pub use vaultline_core::error::{ErrorKind, VaultlineError};
 
 /// Run a parsed command line. Returns the process exit code per the
-/// documented contract (docs/cli.md): 0 success, 1 operational, 2
-/// usage/config.
+/// documented contract (docs/exit-codes.md). With `--json`, prints exactly
+/// one JSON document on stdout once the result is known (DECISIONS §4).
 pub fn run(cli: cli::Cli) -> i32 {
     logging::init(cli.log_format);
-    match dispatch(cli) {
-        Ok(()) => 0,
-        Err(err) => {
-            tracing::error!(error = %err, exit_code = err.exit_code(), "command failed");
-            eprintln!("error: {err}");
-            err.exit_code()
-        }
+    let (command, json) = cli.command.contract();
+    let result = dispatch(cli);
+    let data = output::take();
+    if let Err(err) = &result {
+        tracing::error!(error = %err, exit_code = err.exit_code(), category = %err.category(), "command failed");
+        eprintln!("error: {err}");
     }
+    if json {
+        println!("{}", output::document(command, data, result.as_ref().err()));
+    }
+    result.map_or_else(|e| e.exit_code(), |()| 0)
 }
 
 fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {

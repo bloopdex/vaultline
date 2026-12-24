@@ -404,3 +404,149 @@ fn validate_enforces_the_size_cap() {
         .code(2)
         .stderr(predicate::str::contains("limit"));
 }
+
+// -- The 3.0 automation contract (DECISIONS §4, §9) -----------------------
+
+/// stdout of a `--json` command parses as exactly one JSON value, which
+/// carries the contract fields matching the process exit status.
+fn one_document(output: &std::process::Output, schema: &str) -> serde_json::Value {
+    let mut stream =
+        serde_json::Deserializer::from_slice(&output.stdout).into_iter::<serde_json::Value>();
+    let doc = stream
+        .next()
+        .expect("one document")
+        .expect("stdout is JSON");
+    assert!(
+        stream.next().is_none(),
+        "stdout holds more than one document"
+    );
+    assert_eq!(doc["schema"], schema);
+    assert_eq!(
+        doc["exit_code"].as_i64(),
+        output.status.code().map(i64::from),
+        "{doc}"
+    );
+    doc
+}
+
+#[test]
+fn json_stdout_is_one_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let good = dir.path().join("vaultline.yml");
+    std::fs::write(&good, VALID).expect("write fixture");
+    let bad = dir.path().join("bad.yml");
+    std::fs::write(&bad, VALID.replace("level: 3", "level: 9")).expect("write fixture");
+
+    let output = vaultline()
+        .args(["validate", "--json", "--config"])
+        .arg(&good)
+        .output()
+        .expect("run");
+    let doc = one_document(&output, "vaultline.validate/1");
+    assert_eq!(doc["outcome"], "success");
+    assert_eq!(doc["valid"], true);
+
+    let output = vaultline()
+        .args(["validate", "--json", "--config"])
+        .arg(&bad)
+        .output()
+        .expect("run");
+    let doc = one_document(&output, "vaultline.validate/1");
+    assert_eq!(doc["outcome"], "failed");
+    assert_eq!(doc["category"], "config");
+    assert_eq!(doc["valid"], false);
+
+    let output = vaultline()
+        .args(["version", "--json"])
+        .output()
+        .expect("run");
+    let doc = one_document(&output, "vaultline.version/1");
+    assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+
+    // A failure before any data exists still prints the document.
+    let output = vaultline()
+        .args(["validate", "--json", "--config"])
+        .arg(dir.path().join("missing.yml"))
+        .output()
+        .expect("run");
+    let doc = one_document(&output, "vaultline.validate/1");
+    assert_eq!(doc["outcome"], "failed");
+    assert!(doc["message"].as_str().is_some_and(|m| !m.is_empty()));
+}
+
+/// A fake restic that reports the given version (and nothing else).
+fn fake_restic(dir: &std::path::Path, version_line: &str) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let path = dir.join("restic.cmd");
+        std::fs::write(
+            &path,
+            format!("@echo off\r\necho {version_line}\r\nexit /b 0\r\n"),
+        )
+        .expect("write fake restic");
+        path
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("restic");
+        std::fs::write(&path, format!("#!/bin/sh\necho '{version_line}'\nexit 0\n"))
+            .expect("write fake restic");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+}
+
+/// The restic floor (DECISIONS §9): restic below 0.17.1 is refused before
+/// any use, with exit 8 and the upgrade path; at the floor it is accepted
+/// (the fake then fails later, for an unrelated reason, never with 8).
+#[test]
+fn restic_below_the_floor_is_refused_with_exit_8() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("vaultline.yml");
+    std::fs::write(&config, VALID).expect("write fixture");
+    for (version, refused) in [
+        ("restic 0.16.4 compiled with go1.21.6 on linux/amd64", true),
+        ("restic 0.17.0 compiled with go1.22.5 on linux/amd64", true),
+        ("restic 0.17.1 compiled with go1.22.5 on linux/amd64", false),
+    ] {
+        let bin_dir = tempfile::tempdir().expect("tempdir");
+        let fake = fake_restic(bin_dir.path(), version);
+        let output = vaultline()
+            .args(["backup", "unlock", "--config"])
+            .arg(&config)
+            .env("VAULTLINE_RESTIC_BIN", &fake)
+            .env("VAULTLINE_STATE_DIR", dir.path().join("state"))
+            .env("RESTIC_PASSWORD_THORNWA", "pw")
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if refused {
+            assert_eq!(output.status.code(), Some(8), "{version}: {stderr}");
+            assert!(stderr.contains("0.17.1 or newer"), "{stderr}");
+        } else {
+            assert_ne!(output.status.code(), Some(8), "{version}: {stderr}");
+        }
+    }
+}
+
+/// Run by the restic 0.16.4 CI job only: the REAL Ubuntu 24.04 engine on
+/// PATH is refused with exit 8 (the other jobs run the full suite).
+#[test]
+#[ignore = "needs restic < 0.17.1 on PATH: the CI 0.16.4 refusal job runs it"]
+fn installed_restic_below_the_floor_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("vaultline.yml");
+    std::fs::write(&config, VALID).expect("write fixture");
+    let output = vaultline()
+        .args(["backup", "unlock", "--config"])
+        .arg(&config)
+        .env_remove("VAULTLINE_RESTIC_BIN")
+        .env("VAULTLINE_STATE_DIR", dir.path().join("state"))
+        .env("RESTIC_PASSWORD_THORNWA", "pw")
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(8), "{stderr}");
+    assert!(stderr.contains("is too old"), "{stderr}");
+}

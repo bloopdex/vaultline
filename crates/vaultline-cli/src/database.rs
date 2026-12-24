@@ -131,8 +131,9 @@ fn resolve_connection_string(
         ));
     };
     std::env::var(env_name).map_err(|_| {
-        VaultlineError::new(
+        VaultlineError::categorized(
             ErrorKind::Config,
+            vaultline_core::error::Category::Credentials,
             format!("environment variable {env_name} (the database connection string) is not set"),
         )
     })
