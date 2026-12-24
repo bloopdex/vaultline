@@ -32,7 +32,19 @@ result that was not observed.
     terminates at once. A deadline exits 9 (`timeout`).
   - Stdin is null unless the caller feeds input. Output is read on
     threads, with 2 s patience after a stop.
-- **Signals** (`ctrlc` with `termination`). The first signal sets a
+- **Signals.** The handlers are installed directly: on unix,
+  `libc::signal` with an async-signal-safe handler (atomics, `write`,
+  `_exit`); on Windows, `SetConsoleCtrlHandler` from `windows-sys`.
+  - A first version used the `ctrlc` crate. The supply-chain job
+    rejected it (run 51688282420): 4 unvetted crates (`ctrlc`, `nix`,
+    `dispatch2`, a `libc` bump), about 64k lines of audit.
+  - Both `libc` 0.2.189 and `windows-sys` 0.61.2 were already in the
+    tree and covered by exemptions, so the lockfile adds no package.
+    `cargo vet check` and `cargo deny check` pass locally.
+  - The Windows handler is not exercised by a test: no test sends a
+    console control event.
+
+  The first signal sets a
   flag; the running child is stopped and no new child starts. The error
   path runs the normal cleanup, so the pause guard unpauses (its docker
   call is marked `cleanup()` and runs despite the flag) and staging

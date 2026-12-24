@@ -26,18 +26,54 @@ pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 
-/// Catch SIGINT and SIGTERM (Ctrl-C and console close on Windows). The
-/// first one stops the running child and lets the command record the
-/// interruption; a second one exits at once.
+const FIRST_SIGNAL: &[u8] =
+    b"vaultline: interrupted, stopping the running step (again to exit now)\n";
+const SECOND_SIGNAL: &[u8] = b"error: interrupted again, exiting now\n";
+
+/// Catch SIGINT and SIGTERM (Ctrl-C, Ctrl-Break and console close on
+/// Windows). The first one stops the running child and lets the command
+/// record the interruption; a second one exits at once.
 pub fn install_signal_handler() {
-    let _ = ctrlc::set_handler(|| {
-        INTERRUPTED.store(true, Ordering::SeqCst);
-        if SIGNALS.fetch_add(1, Ordering::SeqCst) > 0 {
-            eprintln!("error: interrupted again, exiting now");
-            std::process::exit(130);
+    #[cfg(unix)]
+    {
+        // Async-signal-safe only: atomics, write(2), _exit(2).
+        extern "C" fn on_signal(_: libc::c_int) {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+            let again = SIGNALS.fetch_add(1, Ordering::SeqCst) > 0;
+            let message = if again { SECOND_SIGNAL } else { FIRST_SIGNAL };
+            // SAFETY: write and _exit are async-signal-safe; the buffer is static.
+            unsafe {
+                libc::write(2, message.as_ptr().cast(), message.len());
+                if again {
+                    libc::_exit(130);
+                }
+            }
         }
-        eprintln!("vaultline: interrupted, stopping the running step (again to exit now)");
-    });
+        let handler = on_signal as extern "C" fn(libc::c_int);
+        // SAFETY: installs a handler that only touches atomics and
+        // async-signal-safe calls.
+        unsafe {
+            libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+            libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Runs on a thread the console creates, not in a signal context.
+        unsafe extern "system" fn on_ctrl(_: u32) -> windows_sys::core::BOOL {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+            if SIGNALS.fetch_add(1, Ordering::SeqCst) > 0 {
+                let _ = std::io::stderr().write_all(SECOND_SIGNAL);
+                std::process::exit(130);
+            }
+            let _ = std::io::stderr().write_all(FIRST_SIGNAL);
+            1
+        }
+        // SAFETY: registers a handler with the signature the API expects.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+        }
+    }
 }
 
 /// Whether Vaultline received SIGINT or SIGTERM.
