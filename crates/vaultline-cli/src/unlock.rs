@@ -30,12 +30,18 @@ pub fn run_unlock(args: BackupUnlockArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     // Refuses while another vaultline operation on this host is alive; a
     // crashed one's state lock is reclaimed here as everywhere else.
-    let _lock = state_lock(&state_dir()?)?;
+    let state_dir = state_dir()?;
+    let lock = state_lock(&state_dir)?;
+    crate::history::recorded(&lock, &state_dir, &app, "unlock", None, |_| unlock(&app))
+}
+
+/// The unlock proper, under the state lock.
+fn unlock(app: &vaultline_core::model::Application) -> Result<()> {
     let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let storage_opts = restic_storage_opts(&app)?;
+    let password = resolve_password(app)?;
+    let repo = repo_url(app)?;
+    let extra_envs = storage_envs(app)?;
+    let storage_opts = restic_storage_opts(app)?;
 
     let removed = restic.unlock(&repo, &password, &extra_envs, &storage_opts)?;
     println!("removed {removed} stale lock(s)");

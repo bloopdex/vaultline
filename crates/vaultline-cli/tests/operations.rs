@@ -879,7 +879,7 @@ fn version_reports_the_versioned_surfaces() {
         .assert()
         .success()
         .stdout(predicate::str::contains(env!("CARGO_PKG_VERSION")))
-        .stdout(predicate::str::contains("state schema: v1"))
+        .stdout(predicate::str::contains("state schema: v2"))
         .stdout(predicate::str::contains("restic"));
 
     vaultline()
@@ -890,7 +890,7 @@ fn version_reports_the_versioned_surfaces() {
             "\"version\":\"{}\"",
             env!("CARGO_PKG_VERSION")
         )))
-        .stdout(predicate::str::contains("\"state_schema\":1"))
+        .stdout(predicate::str::contains("\"state_schema\":2"))
         .stdout(predicate::str::contains("\"engine\":\"restic\""));
 }
 

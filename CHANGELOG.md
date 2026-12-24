@@ -25,6 +25,10 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
 - **`vaultline init` writes a version 2 configuration**, which 2.x
   cannot read. Version 1 files keep working
   ([docs/config.md](docs/config.md#versions)).
+- **The state file is version 2**, which 2.x refuses. The first write
+  keeps the 2.x file as `state.json.v1.bak`
+  ([docs/migration-3.0.md](docs/migration-3.0.md#4-the-state-file)).
+  `vaultline version` reports `state schema: v2`.
 
 ### Added
 - **The repository describes itself** ([docs/manifest-format.md](docs/manifest-format.md)).
@@ -47,12 +51,27 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   plan, its own schedule and its own systemd timers. `--policy` on
   `backup run`, `backup verify`, `backup inspect` and `restore`. A
   failed policy group makes the run partial (exit 3).
+- **Operation history** ([docs/history-format.md](docs/history-format.md)).
+  Backup, verify, prune, restore, unlock and rebuild each record a
+  `started` and a `finished` line in
+  `<state_dir>/history/<app>.jsonl`, with the outcome, exit code,
+  redacted message, snapshot ids and the verification level reached.
+  Torn and malformed lines are skipped and repaired, an operation a
+  crash left open is closed as interrupted, and the file rotates at
+  2000 lines or 4 MiB. A 2.x state is seeded into it once.
+- **`vaultline history`** lists the operations, newest first, telling
+  `running` from `interrupted (unclosed)` by the state lock, which now
+  names the operation it is recording. A successful operation whose
+  history cannot be written exits 3 (`history-io`).
 - **`vaultline config migrate`** converts a 2.x (version 1) file:
   preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
   ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
   validate` is `vaultline validate`.
 
 ### Changed
+- The documentation gave the Linux state directory as
+  `~/.local/state/vaultline`; it is `~/.local/share/vaultline` (the
+  platform data directory). The code did not change.
 - A version 1 configuration is read as one policy named `default`, and
   every run warns that it can be migrated.
 - An incomplete backup exits 3, as the exit-code table says (the

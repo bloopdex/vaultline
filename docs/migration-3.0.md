@@ -2,8 +2,8 @@
 
 Vaultline 3.0 reads your 2.x configuration and state unchanged, so
 scheduled jobs keep working the moment the binary is replaced. This
-guide covers the configuration. Each later 3.0 change adds its own
-section here.
+guide covers the configuration and the state file. Each later 3.0
+change adds its own section here.
 
 ## 1. Check that restic is new enough
 
@@ -49,15 +49,42 @@ After migrating you can split components into more policies
 (`vaultline timer install`): with several policies there is one pair per
 policy.
 
+## 4. The state file
+
+The first 3.0 command that writes the state (for example `backup run`, `backup
+verify`, `backup prune --apply`, `state rebuild`, the verification
+bookkeeping of `schedule run`):
+- copies the 2.x `state.json` to `state.json.v1.bak`, once (an existing
+  backup is never overwritten);
+- writes `state.json` with `"version": 2`. The fields are the same.
+
+Any 3.0 command that records an operation also seeds the history from
+the 2.x state, once: the newest snapshot of each policy, the last
+scheduled verification and the last applied prune become `imported`
+records ([history-format.md](history-format.md#from-a-2x-state)).
+
+Nothing needs doing by hand.
+
 ## Rolling back to 2.x
 
-2.x refuses a version 2 configuration (exit 2, `invalid YAML
-configuration: unknown field: version`; CI runs the released 2.0.3
-binary against a version 2 file), so a downgrade fails loudly instead of
-misreading the file. To go back:
+2.x refuses what 3.0 writes, so a downgrade fails loudly instead of
+misreading a file. CI runs the released 2.0.3 binary against both:
+- a version 2 configuration: exit 2, `invalid YAML configuration:
+  unknown field: version`;
+- a version 2 state: `state file … has version 2, this build supports
+  version 1`.
+
+To go back:
 
 1. reinstall the 2.x binary;
-2. put the original back: `mv vaultline.yml.v1.bak vaultline.yml`.
+2. put the original configuration back: `mv vaultline.yml.v1.bak
+   vaultline.yml`;
+3. put the original state back: `mv state.json.v1.bak state.json` in
+   the state directory.
+
+Snapshots made by 3.0 after the upgrade are not in that state. 2.x can
+still restore them with `restore --from-engine`. The `history/`
+directory is unknown to 2.x and can stay or be deleted.
 
 Snapshots written by 3.0 are ordinary restic snapshots: 2.x can restore
 them with `restore --from-engine`. They also hold the

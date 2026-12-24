@@ -72,6 +72,8 @@ pub enum Command {
     State(crate::rebuild::StateArgs),
     /// Validate or migrate a configuration file.
     Config(crate::migrate::ConfigArgs),
+    /// Show the recorded operations of an application, newest first.
+    History(crate::history::HistoryArgs),
 }
 
 impl Command {
@@ -104,6 +106,7 @@ impl Command {
                 crate::migrate::ConfigCommand::Migrate(a) => ("config-migrate", a.json),
                 crate::migrate::ConfigCommand::Validate(a) => ("validate", a.json),
             },
+            Command::History(a) => ("history", a.json),
         }
     }
 }

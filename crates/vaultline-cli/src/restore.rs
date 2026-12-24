@@ -790,12 +790,33 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         return Ok(());
     }
 
-    let _lock = crate::backup::state_lock(&crate::backup::state_dir()?)?;
+    let state_dir = crate::backup::state_dir()?;
+    let lock = crate::backup::state_lock(&state_dir)?;
+    crate::history::recorded(
+        &lock,
+        &state_dir,
+        &app,
+        "restore",
+        Some(&app.policy),
+        |finish| {
+            finish.snapshot_ids.push(snapshot.id.clone());
+            restore_into(&args, &app, snapshot, &path_map)
+        },
+    )
+}
+
+/// The restore proper, under the state lock.
+fn restore_into(
+    args: &RestoreArgs,
+    app: &Application,
+    snapshot: &BackupSnapshot,
+    path_map: &[(String, String)],
+) -> Result<()> {
     let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let storage_opts = restic_storage_opts(&app)?;
+    let password = resolve_password(app)?;
+    let repo = repo_url(app)?;
+    let extra_envs = storage_envs(app)?;
+    let storage_opts = restic_storage_opts(app)?;
 
     let started = Instant::now();
     let stage_root = args.target.join(".vaultline").join(&snapshot.id);
@@ -838,7 +859,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
     )?;
 
     let (restored_files, restored_databases, restored_volumes) =
-        execute_steps(&app, &restored_root, None, snapshot, &path_map)
+        execute_steps(app, &restored_root, None, snapshot, path_map)
             .map_err(|e| {
             // The partial-restore guidance (ADR-007): promotion may have
             // stopped part-way. The never-overwrite contract means a
@@ -866,7 +887,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
     );
 
     if args.verify {
-        match run_restore_checks(&app, &snapshot.id, &restored_databases) {
+        match run_restore_checks(app, &snapshot.id, &restored_databases) {
             Ok(notes) => {
                 summary.push_str(&format!("\nverification: {}", notes.join("; ")));
             }
@@ -877,7 +898,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         }
         // The app checks run against the restore target (ADR-006: CWD is
         // the target, VAULTLINE_REHEARSAL_DIR names it).
-        match run_app_checks(&app, &args.target) {
+        match run_app_checks(app, &args.target) {
             Ok(notes) => {
                 summary.push_str(&format!("\napp checks: {}", notes.join("; ")));
             }
@@ -1957,10 +1978,39 @@ fn run_restore_checks(
 pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     let state_dir = crate::backup::state_dir()?;
+    let lock = crate::backup::state_lock(&state_dir)?;
+    // Which snapshot and policy: a selection error is a usage error, not
+    // an operation, so it is not recorded.
+    let (snapshot, view) = select_for(
+        &State::load(&state_dir.join("state.json"))?,
+        &app,
+        &args.snapshot,
+        args.policy.as_deref(),
+    )?;
+    crate::history::recorded(
+        &lock,
+        &state_dir,
+        &app,
+        "verify",
+        Some(&view.policy),
+        |finish| {
+            finish.snapshot_ids.push(snapshot.id.clone());
+            verify(&args, &app, &state_dir, finish)
+        },
+    )
+}
+
+/// The verification proper, under the state lock. `finish` records the
+/// highest level proven, also when a higher one then fails.
+fn verify(
+    args: &BackupVerifyArgs,
+    app: &Application,
+    state_dir: &Path,
+    finish: &mut vaultline_core::history::Finish,
+) -> Result<()> {
     let state_path = state_dir.join("state.json");
-    let _lock = crate::backup::state_lock(&state_dir)?;
     let mut state = State::load(&state_path)?;
-    let (snapshot, app) = select_for(&state, &app, &args.snapshot, args.policy.as_deref())?;
+    let (snapshot, app) = select_for(&state, app, &args.snapshot, args.policy.as_deref())?;
 
     let restic = Restic::locate()?;
     let password = resolve_password(&app)?;
@@ -1996,6 +2046,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
         snapshot.engine_snapshot.snapshot_id
     )];
     let mut reached = vaultline_core::model::VerificationLevel::L3;
+    finish.level_reached = Some(reached.to_number());
 
     let level = app.verification.level;
 
@@ -2057,6 +2108,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                 ),
             ));
         }
+        finish.level_reached = Some(reached.to_number());
     }
 
     // L5: SQLite databases get a scratch restore + integrity_check + row
@@ -2117,6 +2169,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             }
         }
         reached = vaultline_core::model::VerificationLevel::L5;
+        finish.level_reached = Some(reached.to_number());
     }
 
     // The durability of verification: record the level reached so far
@@ -2137,6 +2190,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             &storage_opts,
         )?);
         reached = vaultline_core::model::VerificationLevel::L6;
+        finish.level_reached = Some(reached.to_number());
         record_reached(&mut state, &state_path, &app.name, &snapshot.id, reached);
     }
 

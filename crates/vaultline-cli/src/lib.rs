@@ -6,6 +6,7 @@ pub mod backup;
 pub mod cli;
 pub mod database;
 pub mod engine;
+pub mod history;
 pub mod logging;
 pub mod metrics;
 pub mod migrate;
@@ -61,5 +62,6 @@ fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {
         cli::Command::Version(args) => cli::run_version(args),
         cli::Command::State(args) => rebuild::run_state(args),
         cli::Command::Config(args) => migrate::run_config(args),
+        cli::Command::History(args) => history::run_history(args),
     }
 }

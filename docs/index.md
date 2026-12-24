@@ -22,7 +22,9 @@ The documentation tree, organized by concern.
 - [policies.md](policies.md) — named policies: per-component schedules,
   retention and verification
 - [migration-3.0.md](migration-3.0.md) — upgrading from 2.x: restic,
-  `config migrate`, rollback
+  `config migrate`, the state file, rollback
+- [history-format.md](history-format.md) — the operation history: the
+  JSON Lines format, what each command records, damage and rotation
 
 ## Quality & operations
 
