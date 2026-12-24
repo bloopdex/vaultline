@@ -468,6 +468,10 @@ impl Drop for Unreadable {
 /// and recorded nothing. The snapshot is now recorded as incomplete, named
 /// with the unreadable item, and the run exits non-zero.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "an elevated Windows runner's restic reads a file held with share mode 0 (observed on the hosted runner); run unelevated with --include-ignored"
+)]
 fn an_unreadable_source_file_is_an_incomplete_backup_not_a_missing_repository() {
     let Some(mut cmd) = backup_cmd() else {
         skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");

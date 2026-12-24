@@ -8,7 +8,8 @@
 # with --include-ignored, where Docker, the database clients, the OpenSSH
 # client and rclone are present. Both jobs set VAULTLINE_TEST_REQUIRE=1, so
 # any skip fails the job. Windows installs pinned restic, sqlite3 and rclone
-# and runs every non-Docker test; the Docker suites need Linux containers
+# and runs every non-Docker test (one Windows-only exception is listed in
+# docs/testing.md); the Docker suites need Linux containers
 # and stay #[ignore]d there, reported as ignored (docs/testing.md).
 #
 # Trigger map: pushes to master and v* tags run the full gates; pull requests
@@ -126,7 +127,7 @@ jobs:
         env:
           VAULTLINE_TEST_REQUIRE: '1'
           VAULTLINE_TEST_VSFTPD_DIR: ${{ runner.temp }}/vsftpd
-        run: cargo test --workspace -- --include-ignored
+        run: cargo test --workspace --no-fail-fast -- --include-ignored
       # Windows: every non-Docker test must execute (a skip fails); the
       # Docker suites are reported as ignored, never as passed. Tests that
       # cannot exist on Windows are compiled out (#[cfg(unix)]) and listed
@@ -135,7 +136,7 @@ jobs:
         if: runner.os != 'Linux'
         env:
           VAULTLINE_TEST_REQUIRE: '1'
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   verify:
     name: supply chain & workflow validation

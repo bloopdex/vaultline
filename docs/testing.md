@@ -46,6 +46,11 @@ OpenSSH client and the openssl CLI. Two rules keep the results honest:
   root (unix permission and symlink semantics). They run on the ubuntu
   job. `timer install` is tested for its refusal off Linux, and the
   generated units are checked with `systemd-analyze` on Linux only.
+- **One test is `#[ignore]`d on Windows only**: the unreadable-source
+  (restic exit 3) backup test. Its scenario needs a file restic cannot
+  read; the hosted runner is elevated and its restic read a file held
+  open with share mode 0. It runs on the ubuntu job and locally on an
+  unelevated Windows shell with `--include-ignored`.
 
 Locally, point the overrides at your tools:
 
