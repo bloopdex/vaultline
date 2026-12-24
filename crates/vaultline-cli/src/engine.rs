@@ -318,6 +318,11 @@ impl Restic {
         let mut command = Command::new(&self.bin);
         // The password is an environment variable for restic, not argv.
         command.env("RESTIC_PASSWORD", password);
+        // restic prefers a password file or command over RESTIC_PASSWORD:
+        // a stray one in the caller's environment would silently replace
+        // the declared password (audit M7).
+        command.env_remove("RESTIC_PASSWORD_FILE");
+        command.env_remove("RESTIC_PASSWORD_COMMAND");
         for (key, value) in extra_envs {
             command.env(key, value);
         }
@@ -598,6 +603,7 @@ fn unreadable_items(stderr: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     /// restic 0.20's exit-3 stderr (path shortened): the backup made a
     /// snapshot but could not read one file — audit H3.
@@ -696,6 +702,19 @@ mod tests {
         assert_eq!(ResticFailure::WrongPassword.into_error(b"").exit_code(), 2);
         assert_eq!(ResticFailure::UnknownCommand.into_error(b"").exit_code(), 1);
         assert_eq!(ResticFailure::Generic.into_error(b"").exit_code(), 1);
+    }
+
+    #[test]
+    fn only_the_declared_password_reaches_restic() {
+        let restic = Restic {
+            bin: PathBuf::from("restic"),
+        };
+        let command = restic.command("pw", &[], &[]);
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("RESTIC_PASSWORD"), Some(OsStr::new("pw")))));
+        for removed in ["RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND"] {
+            assert!(envs.contains(&(OsStr::new(removed), None)), "{removed}");
+        }
     }
 
     #[test]

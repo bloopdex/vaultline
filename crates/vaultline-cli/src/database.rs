@@ -172,30 +172,74 @@ impl ConnInfo {
                 out.push('/');
                 out.push_str(db);
             }
+            if !self.extras.is_empty() {
+                let query: Vec<String> = self
+                    .extras
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect();
+                out.push('?');
+                out.push_str(&query.join("&"));
+            }
             out
         } else {
             let mut pairs: Vec<String> = Vec::new();
             if let Some(host) = &self.host {
-                pairs.push(format!("host={host}"));
+                pairs.push(format!("host={}", quote_value(host)));
             }
             if let Some(port) = self.port {
                 pairs.push(format!("port={port}"));
             }
             if let Some(user) = &self.user {
-                pairs.push(format!("user={user}"));
+                pairs.push(format!("user={}", quote_value(user)));
             }
             if let Some(db) = &self.dbname {
-                pairs.push(format!("dbname={db}"));
+                pairs.push(format!("dbname={}", quote_value(db)));
             }
-            pairs.extend(self.extras.iter().map(|(k, v)| format!("{k}={v}")));
+            pairs.extend(
+                self.extras
+                    .iter()
+                    .map(|(k, v)| format!("{k}={}", quote_value(v))),
+            );
             pairs.join(" ")
         }
     }
 }
 
+/// libpq key=value quoting: a value that is empty or holds whitespace, a
+/// quote or a backslash is single-quoted with `\'` / `\\` escapes.
+fn quote_value(value: &str) -> String {
+    if !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\'' || c == '\\')
+    {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Parameters that are secrets but cannot be handed to the client tools
+/// out of band (pg_dump has no passfile or environment slot for them), so
+/// they would end up in argv. Refused rather than leaked (audit M6).
+const UNPASSABLE_SECRETS: [&str; 1] = ["sslpassword"];
+
+fn refuse_unpassable(key: &str) -> Result<()> {
+    if UNPASSABLE_SECRETS.contains(&key) {
+        return Err(VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "the database connection string sets {key}, which cannot be passed to the dump tools without putting it on their command line — remove it (protect the client key with file permissions instead)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a connection string: URI form or libpq key=value form. The
 /// parser is deliberately minimal (the goal is secret separation, not a
-/// full driver) — unrecognized pieces are kept as extras.
+/// full driver) — unrecognized pieces are kept as extras. No error message
+/// quotes the input: it may contain the password.
 pub fn parse_conninfo(value: &str) -> Result<ConnInfo> {
     if value.contains("://") {
         parse_uri(value)
@@ -209,19 +253,28 @@ pub fn parse_conninfo(value: &str) -> Result<ConnInfo> {
     }
 }
 
+// shortcut: percent-encoded userinfo is passed through undecoded (as
+// before 2.0.1); decode it if a user reports encoded credentials failing.
 fn parse_uri(value: &str) -> Result<ConnInfo> {
     let (scheme, rest) = value.split_once("://").expect("checked contains");
-    let (userinfo_host, dbname) = match rest.split_once('/') {
-        Some((left, db)) => (left, Some(db.to_string())),
-        None => (rest, None),
+    // The userinfo ends at the LAST '@': passwords routinely contain
+    // unencoded '/', '?', ':' or '@', and splitting the path first leaked
+    // the tail of such a password into the dbname (and so into argv).
+    let (userinfo, after) = match rest.rfind('@') {
+        Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
+        None => (None, rest),
     };
-    let (userinfo, hostport) = match userinfo_host.rsplit_once('@') {
-        Some((user, host)) => (Some(user.to_string()), host),
-        None => (None, userinfo_host),
+    let (authority_path, query) = match after.split_once('?') {
+        Some((left, query)) => (left, Some(query)),
+        None => (after, None),
     };
-    let (user, password) = match userinfo.as_deref().and_then(|u| u.split_once(':')) {
+    let (hostport, dbname) = match authority_path.split_once('/') {
+        Some((left, db)) => (left, Some(db.to_string()).filter(|d| !d.is_empty())),
+        None => (authority_path, None),
+    };
+    let (user, mut password) = match userinfo.and_then(|u| u.split_once(':')) {
         Some((u, p)) => (Some(u.to_string()), Some(p.to_string())),
-        None => (userinfo, None),
+        None => (userinfo.map(str::to_string), None),
     };
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (Some(h.to_string()), p.parse::<u16>().ok()),
@@ -233,6 +286,18 @@ fn parse_uri(value: &str) -> Result<ConnInfo> {
             }
         }
     };
+    let mut extras = BTreeMap::new();
+    for pair in query.unwrap_or("").split('&').filter(|p| !p.is_empty()) {
+        let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
+        refuse_unpassable(key)?;
+        if key == "password" {
+            // A query-string password is a password like any other: it
+            // goes to the passfile / MYSQL_PWD, never back into argv.
+            password = Some(val.to_string());
+        } else {
+            extras.insert(key.to_string(), val.to_string());
+        }
+    }
     Ok(ConnInfo {
         scheme: Some(scheme.to_string()),
         user,
@@ -240,10 +305,12 @@ fn parse_uri(value: &str) -> Result<ConnInfo> {
         host,
         port,
         dbname,
-        extras: BTreeMap::new(),
+        extras,
     })
 }
 
+/// libpq key=value syntax: `key = value` pairs separated by whitespace;
+/// a value may be single-quoted, and `\` escapes the next character.
 fn parse_key_value(value: &str) -> Result<ConnInfo> {
     let mut info = ConnInfo {
         scheme: None,
@@ -254,25 +321,69 @@ fn parse_key_value(value: &str) -> Result<ConnInfo> {
         dbname: None,
         extras: BTreeMap::new(),
     };
-    for pair in value.split_whitespace() {
-        let Some((key, val)) = pair.split_once('=') else {
-            return Err(VaultlineError::new(
-                ErrorKind::Config,
-                format!("invalid connection parameter \"{pair}\""),
-            ));
-        };
-        match key {
-            "host" => info.host = Some(val.to_string()),
-            "port" => {
-                info.port = Some(val.parse::<u16>().map_err(|_| {
-                    VaultlineError::new(ErrorKind::Config, format!("invalid port \"{val}\""))
-                })?)
+    let invalid = |n: usize, what: &str| {
+        VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "invalid database connection string: parameter {n} {what} (the text is not shown in case it holds the password)"
+            ),
+        )
+    };
+    let mut chars = value.chars().peekable();
+    let mut n = 0;
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if chars.peek().is_none() {
+            break;
+        }
+        n += 1;
+        let mut key = String::new();
+        while let Some(c) = chars.next_if(|c| *c != '=' && !c.is_whitespace()) {
+            key.push(c);
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if key.is_empty() || chars.next() != Some('=') {
+            return Err(invalid(n, "is not key=value"));
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let mut val = String::new();
+        if chars.next_if_eq(&'\'').is_some() {
+            loop {
+                match chars.next() {
+                    None => return Err(invalid(n, "has an unterminated quoted value")),
+                    Some('\'') => break,
+                    Some('\\') => match chars.next() {
+                        Some(c) => val.push(c),
+                        None => return Err(invalid(n, "has an unterminated quoted value")),
+                    },
+                    Some(c) => val.push(c),
+                }
             }
-            "user" => info.user = Some(val.to_string()),
-            "password" => info.password = Some(val.to_string()),
-            "dbname" => info.dbname = Some(val.to_string()),
+        } else {
+            while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+                if c == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        val.push(escaped);
+                    }
+                } else {
+                    val.push(c);
+                }
+            }
+        }
+        refuse_unpassable(&key)?;
+        match key.as_str() {
+            "host" => info.host = Some(val),
+            "port" => {
+                info.port = Some(
+                    val.parse::<u16>()
+                        .map_err(|_| invalid(n, "(port) is not a port number"))?,
+                )
+            }
+            "user" => info.user = Some(val),
+            "password" => info.password = Some(val),
+            "dbname" => info.dbname = Some(val),
             _ => {
-                info.extras.insert(key.to_string(), val.to_string());
+                info.extras.insert(key, val);
             }
         }
     }
@@ -350,15 +461,18 @@ impl PgPassfile {
                 },
             )?;
         }
+        // pgpass fields escape ':' and '\\' with a backslash; unescaped, a
+        // password holding either never matched.
+        let esc = |v: &str| v.replace('\\', "\\\\").replace(':', "\\:");
         let line = format!(
             "{}:{}:{}:{}:{}\n",
-            conn.host.as_deref().unwrap_or("localhost"),
+            esc(conn.host.as_deref().unwrap_or("localhost")),
             conn.port
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "*".to_string()),
-            target_dbname.or(conn.dbname.as_deref()).unwrap_or("*"),
-            conn.user.as_deref().unwrap_or("*"),
-            password,
+            esc(target_dbname.or(conn.dbname.as_deref()).unwrap_or("*")),
+            esc(conn.user.as_deref().unwrap_or("*")),
+            esc(password),
         );
         file.write_all(line.as_bytes()).map_err(|e| {
             VaultlineError::with_source(ErrorKind::Io, "cannot write the PGPASSFILE", e)
@@ -606,8 +720,87 @@ mod tests {
     fn unparsable_connection_strings_are_config_errors() {
         let err = parse_conninfo("just-a-dbname").expect_err("no scheme, no =");
         assert_eq!(err.kind, ErrorKind::Config);
+        // The error locates the broken pair without quoting it: the text
+        // may be (part of) the password.
         let err = parse_conninfo("host=localhost nonsense").expect_err("broken pair");
-        assert!(err.to_string().contains("nonsense"));
+        assert!(err.to_string().contains("parameter 2"), "{err}");
+        assert!(!err.to_string().contains("nonsense"), "{err}");
+    }
+
+    #[test]
+    fn no_password_shape_reaches_argv_or_errors() {
+        // Regression (audit M6). Every case: the secret parses into
+        // `password` and appears nowhere in the sanitized (argv) form.
+        let secret = "pa/ss?w@rd:UNIQUE-5521";
+        for (conninfo, dbname) in [
+            (format!("postgresql://app:{secret}@db:5432/prod"), "prod"),
+            (
+                format!(
+                    "postgresql://app@db:5432/prod?password={}&sslmode=require",
+                    "pw-UNIQUE-5521"
+                ),
+                "prod",
+            ),
+            (
+                format!(
+                    "host=db user=app password='{}' dbname=prod",
+                    "two words UNIQUE-5521"
+                ),
+                "prod",
+            ),
+            (
+                format!("host = db password = {} dbname=prod", "x\\ y-UNIQUE-5521"),
+                "prod",
+            ),
+        ] {
+            let info = parse_conninfo(&conninfo).unwrap_or_else(|e| panic!("{conninfo}: {e}"));
+            let clean = info.sanitized();
+            assert!(!clean.contains("UNIQUE-5521"), "{conninfo} -> {clean}");
+            assert!(
+                info.password
+                    .as_deref()
+                    .is_some_and(|p| p.contains("UNIQUE-5521")),
+                "{conninfo}"
+            );
+            assert_eq!(info.dbname.as_deref(), Some(dbname), "{conninfo}");
+            assert_eq!(info.host.as_deref(), Some("db"), "{conninfo}");
+        }
+        assert_eq!(
+            parse_conninfo(&format!("postgresql://app:{secret}@db/prod"))
+                .expect("parse")
+                .password
+                .as_deref(),
+            Some(secret)
+        );
+        // Non-secret query parameters survive into argv.
+        let info = parse_conninfo("postgresql://app:pw@db/prod?sslmode=require").expect("parse");
+        assert_eq!(info.sanitized(), "postgresql://app@db/prod?sslmode=require");
+        // Quoted values round-trip through the sanitized key=value form.
+        let info = parse_conninfo("host=db application_name='nightly run'").expect("parse");
+        assert_eq!(info.sanitized(), "host=db application_name='nightly run'");
+        // sslpassword cannot be passed out of band: refused, not leaked.
+        for conninfo in [
+            "postgresql://app@db/prod?sslpassword=k-UNIQUE-5521",
+            "host=db sslpassword=k-UNIQUE-5521",
+        ] {
+            let err = parse_conninfo(conninfo).expect_err("sslpassword");
+            assert!(err.to_string().contains("sslpassword"), "{err}");
+            assert!(!err.to_string().contains("UNIQUE-5521"), "{err}");
+        }
+        // Unterminated quotes are errors that do not quote the input.
+        let err = parse_conninfo("host=db password='open-UNIQUE-5521").expect_err("open quote");
+        assert!(!err.to_string().contains("UNIQUE-5521"), "{err}");
+    }
+
+    #[test]
+    fn pgpass_fields_escape_colons_and_backslashes() {
+        let info =
+            parse_conninfo("host=db user=app password='a:b\\\\c' dbname=prod").expect("parse");
+        let auth = PgPassfile::for_conninfo(&info)
+            .expect("passfile")
+            .expect("pw");
+        let contents = std::fs::read_to_string(auth.path()).expect("read");
+        assert_eq!(contents, "db:*:prod:app:a\\:b\\\\c\n");
     }
 
     #[test]

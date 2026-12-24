@@ -1459,10 +1459,7 @@ fn restore_database(
                 )
             })?;
             let parsed = crate::database::parse_conninfo(&conninfo)?;
-            let mut sanitized = parsed.sanitized();
-            if let Some(target) = target_database {
-                sanitized = replace_dbname(&sanitized, target);
-            }
+            let sanitized = with_dbname(&parsed, target_database).sanitized();
             let pg_restore = locate_tool("VAULTLINE_PGRESTORE", "pg_restore")?;
             let mut command = Command::new(&pg_restore);
             command.arg("--dbname").arg(&sanitized);
@@ -1594,27 +1591,17 @@ fn restore_database(
     Ok(())
 }
 
-fn replace_dbname(conninfo: &str, target: &str) -> String {
-    // The sanitized form is either scheme://user@host:port/db or
-    // key=value pairs; swap the db component.
-    if conninfo.contains("://") {
-        match conninfo.rsplit_once('/') {
-            Some((prefix, _)) => format!("{prefix}/{target}"),
-            None => format!("{conninfo}/{target}"),
-        }
-    } else {
-        conninfo
-            .split_whitespace()
-            .map(|pair| {
-                if pair.starts_with("dbname=") {
-                    format!("dbname={target}")
-                } else {
-                    pair.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+/// The connection retargeted at the restore's target database (the
+/// declared one when none is given); every other parameter is kept.
+fn with_dbname(
+    conn: &crate::database::ConnInfo,
+    target: Option<&str>,
+) -> crate::database::ConnInfo {
+    let mut conn = conn.clone();
+    if let Some(target) = target {
+        conn.dbname = Some(target.to_string());
     }
+    conn
 }
 
 fn refuse_overwrite(path: &Path) -> VaultlineError {
@@ -2348,15 +2335,24 @@ mod tests {
     }
 
     #[test]
-    fn replace_dbname_swaps_both_forms() {
+    fn retargeting_swaps_the_dbname_in_both_forms_and_keeps_the_rest() {
+        use crate::database::parse_conninfo;
+        let swap =
+            |c: &str| with_dbname(&parse_conninfo(c).expect("parse"), Some("new")).sanitized();
         assert_eq!(
-            replace_dbname("postgresql://user@host:5432/old", "new"),
+            swap("postgresql://user:pw@host:5432/old"),
             "postgresql://user@host:5432/new"
         );
         assert_eq!(
-            replace_dbname("host=h port=1 dbname=old user=u", "new"),
-            "host=h port=1 dbname=new user=u"
+            swap("postgresql://user@host/old?sslmode=require"),
+            "postgresql://user@host/new?sslmode=require"
         );
+        assert_eq!(
+            swap("host=h port=1 dbname=old user=u application_name='a b'"),
+            "host=h port=1 user=u dbname=new application_name='a b'"
+        );
+        let keep = with_dbname(&parse_conninfo("host=h dbname=old").expect("parse"), None);
+        assert_eq!(keep.sanitized(), "host=h dbname=old");
     }
 
     #[test]

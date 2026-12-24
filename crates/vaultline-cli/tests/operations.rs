@@ -1503,3 +1503,137 @@ fn unrecorded_engine_snapshots_are_never_forgotten() {
     );
     assert_eq!(left.len(), 3, "two kept + the unrecorded one: {left:?}");
 }
+
+/// Stage-2 regression (audit C1): no command prints the repository
+/// password — neither the correct one nor a wrong one — on any failure
+/// path restic can produce: a wrong password, a locked repository, a
+/// corrupted repository. Both log formats; stdout, stderr, and every file
+/// vaultline writes into its state directory.
+#[test]
+fn no_failure_path_ever_prints_a_password() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    const CORRECT: &str = "correct-Secret-UNIQUE-3317";
+    const WRONG: &str = "wrong-Secret-UNIQUE-8842";
+    let fixture = Fixture::new();
+    let target = fixture._dir.path().join("restore-target");
+    let run = |password: &str, args: &[&std::ffi::OsStr], format: &str| {
+        let mut cmd = vaultline();
+        fixture.envs(&mut cmd);
+        cmd.env("VAULTLINE_TEST_PASSWORD", password)
+            .env("VAULTLINE_LOG_FORMAT", format)
+            .args(args)
+            .arg("--config")
+            .arg(&fixture.config);
+        cmd.output().expect("vaultline runs")
+    };
+    let commands: Vec<Vec<&std::ffi::OsStr>> = vec![
+        vec!["backup".as_ref(), "run".as_ref()],
+        vec!["backup".as_ref(), "prune".as_ref(), "--apply".as_ref()],
+        vec!["backup".as_ref(), "verify".as_ref(), "latest".as_ref()],
+        vec!["backup".as_ref(), "unlock".as_ref()],
+        vec![
+            "restore".as_ref(),
+            "latest".as_ref(),
+            "--target".as_ref(),
+            target.as_os_str(),
+        ],
+        vec!["status".as_ref()],
+    ];
+    let assert_clean = |scenario: &str, password: &str| {
+        for format in ["json", "pretty"] {
+            for args in &commands {
+                let out = run(password, args, format);
+                for (stream, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+                    let text = String::from_utf8_lossy(bytes);
+                    for secret in [CORRECT, WRONG] {
+                        assert!(
+                            !text.contains(secret),
+                            "{scenario}/{format}: {args:?} printed a password on {stream}:\n{text}"
+                        );
+                    }
+                }
+            }
+        }
+    };
+
+    // A real repository and snapshot under the distinctive password.
+    let out = run(CORRECT, &["backup".as_ref(), "run".as_ref()], "json");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_clean("wrong password", WRONG);
+
+    // Locked: a live restic holds a lock (prune needs it exclusively; the
+    // C1 leak printed the CORRECT password on exactly this contention).
+    let mut holder = Command::new(restic_bin().expect("gated"))
+        .arg("-r")
+        .arg(&fixture.repo)
+        .args(["backup", "--stdin", "--stdin-filename", "held"])
+        .env("RESTIC_PASSWORD", CORRECT)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("restic holder");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    // (Counted on disk: lock_count() speaks the fixture's own password.)
+    let locks = fixture.repo.join("locks");
+    while std::fs::read_dir(&locks).map_or(0, |d| d.count()) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the holder never locked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let locked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_clean("locked", CORRECT)
+    }));
+    let _ = holder.kill();
+    let _ = holder.wait();
+    if let Err(panic) = locked {
+        std::panic::resume_unwind(panic);
+    }
+
+    // Corrupted: restic cannot even read the repository config.
+    let config_file = fixture.repo.join("config");
+    let mut perms = std::fs::metadata(&config_file)
+        .expect("repo config")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&config_file, perms).expect("writable");
+    std::fs::write(&config_file, b"not a restic config").expect("corrupt");
+    assert_clean("corrupted repository", CORRECT);
+
+    // Nothing vaultline persisted holds either password.
+    for entry in walk(&fixture.state_dir()) {
+        let bytes = std::fs::read(&entry).expect("read state file");
+        let text = String::from_utf8_lossy(&bytes);
+        for secret in [CORRECT, WRONG] {
+            assert!(
+                !text.contains(secret),
+                "{} holds a password",
+                entry.display()
+            );
+        }
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
