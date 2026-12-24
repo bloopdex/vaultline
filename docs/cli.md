@@ -23,6 +23,7 @@ vaultline restore       execute the definition's restore procedure
 vaultline schedule run  run whatever the definition's schedules make due
 vaultline doctor        check the environment (tools, state, storage)
 vaultline status        summarize one application's records and schedules
+vaultline history       show the recorded operations, newest first
 vaultline timer generate write the systemd service/timer unit files
 vaultline timer install   install the units into /etc/systemd/system
                           (Linux only; enables without starting)
@@ -161,7 +162,7 @@ snapshot was recorded, and with the first failure's own code when none
 was.
 
 The state directory is `VAULTLINE_STATE_DIR`, else the platform data
-directory (`~/.local/state/vaultline` on Linux). A lockfile refuses
+directory (`~/.local/share/vaultline` on Linux). A lockfile refuses
 concurrent runs — with stale-lock recovery: a lock whose recorded
 holder is DEAD (a crashed run) or whose recorded pid was REUSED (the
 same pid, a different process start time) is reclaimed with a warning,
@@ -301,6 +302,43 @@ never a shell string. The environment contract: CWD is the rehearsal
 root (L6) or the restore target (`restore --verify`), and
 `VAULTLINE_REHEARSAL_DIR` names it. Exit 0 passes; anything else fails
 the verification with the stderr tail as the diagnosis.
+
+### `vaultline history`
+
+```
+vaultline history --config vaultline.yml [--kind <kind>] [--limit <n>] [--json]
+```
+
+The operations recorded for the application, newest first (default
+20). `--kind` keeps one kind: `backup`, `verify`, `prune`,
+`prune-preview`, `restore`, `unlock` or `rebuild`. The format and what
+each command records are in [history-format.md](history-format.md).
+
+Each operation has a status:
+
+| Status | Meaning |
+|---|---|
+| `success` / `partial` / `failed` / `interrupted` | its recorded result |
+| `running` | it started, and the live holder of the state lock names it |
+| `interrupted (unclosed)` | it started, and no result was recorded: the process ended without one. The next operation closes it as `interrupted`. |
+
+Records imported from a 2.x state are marked `(imported from 2.x
+state)`.
+
+A damaged file never stops the command. Lines that do not parse, are
+not UTF-8, are torn (an interrupted write) or come from a newer
+Vaultline are skipped, and each kind is reported as a `warning:` on
+stderr. Exit 0.
+
+`--json` (`vaultline.history/1`): `application`, `exists` (false
+before anything was recorded), `operations` (each with `op`, `kind`,
+`policy`, `status`, `started_at`, `ended_at`, `imported`, `exit_code`,
+`category`, `message`, `duration_ms`, `level_reached`,
+`snapshot_ids`), `problems` (the warnings) and `skipped`
+(`malformed`, `torn_tail`, `newer_schema`).
+
+A command whose operation succeeded but whose history could not be
+written exits 3 with the category `history-io`.
 
 ### `vaultline version`
 

@@ -34,7 +34,7 @@ gates and v* tag pushes run this checklist's publishing half.
       the release version.
 - [ ] `CHANGELOG.md` has an entry for the release version with the date.
 - [ ] `vaultline version` output makes sense: binary version = release
-      version; state schema v1; engine restic.
+      version; state schema v2; engine restic.
 
 ```powershell
 cargo run --quiet -- version

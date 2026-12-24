@@ -142,7 +142,7 @@ pub fn process_started(pid: u32) -> Option<String> {
 /// recorded time. A pid-only lock (an earlier build's) falls back to
 /// liveness alone. Fail-safe: an unanswerable probe reads as alive —
 /// never reclaim without evidence.
-fn holder_is_alive(pid: u32, recorded_started: Option<&str>) -> bool {
+pub(crate) fn holder_is_alive(pid: u32, recorded_started: Option<&str>) -> bool {
     // A pid that no longer exists is dead whatever the lock recorded: the
     // start-time probe cannot answer for it, and reading that silence as
     // "alive" kept every crashed run's lock forever (the ADR-011 finding).
@@ -166,7 +166,7 @@ pub fn state_lock(state_dir: &Path) -> Result<vaultline_core::state::StateLock> 
 }
 
 /// The state directory: `VAULTLINE_STATE_DIR` overrides, else the platform
-/// data directory (e.g. `~/.local/state/vaultline` on Linux,
+/// data directory (e.g. `~/.local/share/vaultline` on Linux,
 /// `%LOCALAPPDATA%\vaultline` on Windows).
 pub fn state_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("VAULTLINE_STATE_DIR") {
@@ -478,7 +478,7 @@ fn resolve_env(name: &str) -> Result<String> {
 /// Replace the userinfo of every `scheme://user:token@host` URL in `text`
 /// with `***`. git echoes the remote in its errors, and a remote may carry
 /// an inline token; the error text reaches logs and stderr (audit Low).
-fn redact_url_credentials(text: &str) -> String {
+pub(crate) fn redact_url_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
@@ -828,10 +828,10 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let views = policy_views(&app, args.policy.as_deref())?;
 
     let state_dir = state_dir()?;
-    let _lock = state_lock(&state_dir)?;
+    let lock = state_lock(&state_dir)?;
     if let [view] = views.as_slice() {
         let mut doc = None;
-        let result = backup_group(view, &state_dir, args.json, &mut doc);
+        let result = recorded_group(&lock, view, &state_dir, args.json, &mut doc);
         if let (true, Some(doc)) = (args.json, doc) {
             crate::output::json(doc);
         }
@@ -845,7 +845,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let mut first_error = None;
     for view in &views {
         let mut doc = None;
-        let result = backup_group(view, &state_dir, args.json, &mut doc);
+        let result = recorded_group(&lock, view, &state_dir, args.json, &mut doc);
         snapshots.extend(doc);
         if let Err(e) = result {
             warn!(policy = view.policy, error = %e, "policy group failed");
@@ -894,6 +894,39 @@ pub fn policy_views(app: &Application, only: Option<&str>) -> Result<Vec<Applica
             message,
         )
     })
+}
+
+/// [`backup_group`] as one recorded `backup` operation.
+fn recorded_group(
+    lock: &vaultline_core::state::StateLock,
+    app: &Application,
+    state_dir: &Path,
+    json: bool,
+    doc: &mut Option<serde_json::Value>,
+) -> Result<()> {
+    crate::history::recorded(
+        lock,
+        state_dir,
+        app,
+        "backup",
+        Some(&app.policy),
+        |finish| {
+            let result = backup_group(app, state_dir, json, doc);
+            if let Some(record) = doc.as_ref() {
+                finish.snapshot_ids = record["id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect();
+                finish.level_reached = serde_json::from_value::<VerificationLevel>(
+                    record["integrity"]["highest_verified_level"].clone(),
+                )
+                .ok()
+                .map(VerificationLevel::to_number);
+            }
+            result
+        },
+    )
 }
 
 /// Back up one policy group into one snapshot. `doc` receives the JSON

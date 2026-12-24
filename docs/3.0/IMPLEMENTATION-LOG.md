@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 2 done (PR #14, `d3bf7e2`). Phase 3 is split in two PRs: 3a (config v2, policies, `config migrate`) in review on `feat/3.0-phase3`; 3b (JSON Lines history, state v2) next.
+- **Phase:** 3a done (PR #15, `8a9a0cd`). 3b (JSON Lines history, state v2, `vaultline history`) in review on `feat/3.0-phase3b`. Phase 4 (bounded execution) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,94 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-24 — Phase 3b: operation history, state v2
+
+- **History** (`vaultline-core::history`): the §3 format, the writer and
+  the reader.
+  - `HistoryWriter::open` takes a `&StateLock`; there is no other
+    constructor (a `compile_fail` doctest pins it). It repairs a torn
+    tail (`repaired_bytes` on the next `started`), closes earlier
+    processes' unclosed operations once per writer (`closed`,
+    `closed_by`), and rotates before a `started` line.
+  - Lines are bounded (16 KiB, message 2 KiB, reason 256 bytes,
+    `truncated`). `finished`/`closed`/`imported` are synced.
+  - `read` never fails: it counts malformed, torn, newer-schema lines
+    and an unreadable file, and de-duplicates by `seq` across the
+    archive.
+- **The lock names the operation** (§12.7): `StateLock::record_op`
+  rewrites the lock file with `op` and `app` lines after `pid` and
+  `started`; `lock_holder` reads it without the lock.
+- **State v2** (§5): `STATE_VERSION` 2; version 1 is read. `save`
+  copies a version 1 file to `state.json.v1.bak` once
+  (`create_new`), then writes version 2. `seed_from_v1` turns a 2.x
+  state into `imported` events for applications without history: the
+  newest snapshot per policy, `last_verify_at`, `last_prune_at`.
+- **CLI** (`history.rs`): `recorded(lock, state_dir, app, kind, policy,
+  f)` wraps backup (per policy group), verify, prune / prune-preview,
+  restore, unlock and rebuild. The history never stops an operation:
+  a write failure after a success is exit 3 `history-io`; after a
+  failure the operation's own error stands. Messages are redacted:
+  URL userinfo, plus every secret env value of the config in raw,
+  JSON-escaped and percent-encoded (upper and lower hex) forms.
+  `schedule run` seeds before its verify bookkeeping save, which would
+  otherwise make the state version 2 first.
+- **`vaultline history`** (`--kind`, `--limit`, `--json`):
+  `running` vs `interrupted (unclosed)` from the lock record and holder
+  liveness; warnings on stderr for skipped lines; exit 0.
+- **Doc error found and fixed:** cli.md and a code comment gave the
+  Linux state directory as `~/.local/state/vaultline`; the code uses the
+  platform data directory, `~/.local/share/vaultline`.
+- **Tests:**
+  - core history units (17): the §3 named tests
+    `history_schema_round_trip`, `history_reader_ignores_unknown_fields`,
+    `history_reader_refuses_newer_schema_line`,
+    `history_line_is_newline_terminated_and_bounded`,
+    `history_long_message_is_truncated`,
+    `history_writer_requires_the_state_lock`,
+    `torn_tail_is_skipped_by_readers`,
+    `torn_tail_is_truncated_by_the_next_writer`,
+    `malformed_middle_line_is_counted_not_fatal`,
+    `unclosed_start_is_closed_as_interrupted`,
+    `rotation_keeps_pairs_together`,
+    `rotation_carries_latest_of_each_kind`,
+    `rotation_archives_one_generation`,
+    `history_field_names_are_not_secret_like`; plus the lock record, v1
+    seeding, and a missing history;
+  - state unit: `a_v1_state_is_read_and_backed_up_once_before_the_first_v2_write`;
+  - CLI units: RFC 3986 encoding, `hostile_secrets_are_redacted_in_every_form`,
+    the status rule;
+  - `tests/history.rs` (real restic, 7 + 1 ignored):
+    `each_operation_is_recorded_with_its_outcome`, `history_leak_test`
+    (hostile password, every file in the state directory and every
+    output, three forms), `unwritable_history_exits_partial_after_successful_backup`,
+    `non_utf8_history_warns_and_runs`,
+    `missing_history_is_reported_not_an_error`,
+    `reader_shows_running_while_locked` (and the next writer closing
+    it), `a_2x_state_is_kept_and_seeded_into_history`, and
+    `v2_state_is_refused_by_the_2x_binary` (Linux CI, pinned 2.0.3;
+    passed once locally with the Windows 2.0.3 binary, as did
+    `v2_config_is_refused_by_the_2x_parser`).
+  - `version_reports_the_versioned_surfaces` now expects state schema
+    2: the contract changed on purpose.
+- **Local result** (Windows, restic 0.20.0, `VAULTLINE_TEST_REQUIRE=1`):
+  365 passed, 1 failed (`malicious_symlink_does_not_escape`, no symlink
+  privilege here), 18 ignored (15 Docker, the 0.16.4 refusal test, the
+  two 2.x downgrade tests).
+- **CI:** pending.
+- **Not yet / decided:**
+  - `missing_history_is_unknown_health` belongs to `status` health
+    (Phase 5); `history` reports a missing file as `exists: false`;
+  - no separate `check` operations: the inline L2 check of `backup
+    run` shows as the backup's `level_reached`, verify's levels as
+    verify's. A standalone check command is Phase 5;
+  - `restore --dry-run` and `restore --from-engine` take no state lock
+    and are not recorded; `restore-preview` arrives with `restore
+    --preview` (Phase 6);
+  - `restic_version`, `attempt` > 1 and `counts` are in the format but
+    not filled yet (Phase 4 retries, Phase 6 retention counts);
+  - rotation reads the whole file before each `started` line: bounded
+    by the 4 MiB cap.
 
 ### 2026-12-24 — Phase 3a: config version 2, named policies, migration
 

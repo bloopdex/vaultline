@@ -261,8 +261,12 @@ fn run_policy(
         // Record the attempt first — a failing verification must not
         // hot-loop on every invocation until the next occurrence.
         {
-            let _lock = crate::backup::state_lock(state_dir)?;
+            let lock = crate::backup::state_lock(state_dir)?;
             let mut state = State::load(&state_path)?;
+            // This save makes a 2.x state version 2: seed its records first.
+            if let Err(e) = vaultline_core::history::seed_from_v1(&lock, state_dir, &state) {
+                tracing::warn!(error = %e, "cannot seed the history from the 2.x state");
+            }
             state
                 .applications
                 .entry(app.name.clone())

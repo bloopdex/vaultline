@@ -16,11 +16,13 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ErrorKind, Result, VaultlineError};
 use crate::model::BackupSnapshot;
 
-/// The state-file schema version. Bump only with a migration story.
-/// Phase 5 added the optional [`Operations`] records with
-/// `#[serde(default)]` — additive and backward-compatible both ways, so
-/// the version stays 1.
-pub const STATE_VERSION: u32 = 1;
+/// The state-file schema version this build writes. Version 2 (3.0) has
+/// the same fields as version 1; the bump makes 2.x refuse a state that
+/// 3.0 wrote (DECISIONS §5). A version 1 file is read, and copied once to
+/// `state.json.v1.bak` before the first write.
+pub const STATE_VERSION: u32 = 2;
+/// The 2.x state version, still read.
+pub const STATE_V1: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -143,6 +145,7 @@ impl State {
     }
 
     /// Load a state file; a missing file is an empty state (first run).
+    /// `version` keeps the version read, so a caller can tell a 2.x state.
     pub fn load(path: &Path) -> Result<Self> {
         let contents = match std::fs::read_to_string(path) {
             Ok(contents) => contents,
@@ -162,14 +165,13 @@ impl State {
                 e,
             )
         })?;
-        if state.version != STATE_VERSION {
+        if state.version != STATE_VERSION && state.version != STATE_V1 {
             return Err(VaultlineError::new(
                 ErrorKind::Unsupported,
                 format!(
-                    "state file {} has version {}, this build supports version {}",
+                    "state file {} has version {}, this build supports versions {STATE_V1} and {STATE_VERSION}",
                     path.display(),
                     state.version,
-                    STATE_VERSION
                 ),
             ));
         }
@@ -181,9 +183,18 @@ impl State {
     /// fsync it, rename it over the target (`std::fs::rename` replaces an
     /// existing destination on both platforms), then fsync the directory
     /// on unix so the rename itself survives a power loss (audit H7).
+    ///
+    /// The file is always written as [`STATE_VERSION`]. A version 1 file
+    /// on disk is first copied to `<file>.v1.bak`, once: the rollback to
+    /// 2.x restores it (docs/migration-3.0.md).
     pub fn save(&self, path: &Path) -> Result<()> {
+        backup_v1(path)?;
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        let contents = serde_json::to_string_pretty(self).map_err(|e| {
+        let current = State {
+            version: STATE_VERSION,
+            applications: self.applications.clone(),
+        };
+        let contents = serde_json::to_string_pretty(&current).map_err(|e| {
             VaultlineError::with_source(
                 ErrorKind::Internal,
                 "cannot serialize the state file — this is a bug",
@@ -229,6 +240,11 @@ impl State {
         Ok(())
     }
 
+    /// Whether this state was read from a 2.x (version 1) file.
+    pub fn is_v1(&self) -> bool {
+        self.version == STATE_V1
+    }
+
     /// Append a snapshot to an application's record.
     pub fn record_snapshot(&mut self, application: &str, snapshot: BackupSnapshot) {
         self.applications
@@ -239,11 +255,81 @@ impl State {
     }
 }
 
+/// The backup a 2.x state gets before 3.0 first rewrites it.
+pub fn v1_backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.v1.bak")
+}
+
+/// Copy a version 1 state file to `<file>.v1.bak` unless that backup
+/// exists (it is the original 2.x file; never overwritten).
+fn backup_v1(path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    let Ok(contents) = std::fs::read(path) else {
+        return Ok(());
+    };
+    let is_v1 = serde_json::from_slice::<Version>(&contents).is_ok_and(|v| v.version == STATE_V1);
+    let backup = v1_backup_path(path);
+    if !is_v1 || backup.exists() {
+        return Ok(());
+    }
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)?;
+        file.write_all(&contents)?;
+        file.sync_all()
+    };
+    write().map_err(|e| {
+        VaultlineError::with_source(
+            ErrorKind::Io,
+            format!("cannot back up the 2.x state file to {}", backup.display()),
+            e,
+        )
+    })
+}
+
 /// An exclusive lock on the state directory, held for the duration of a
 /// mutating command. Released on drop.
 #[derive(Debug)]
 pub struct StateLock {
     path: PathBuf,
+    started: Option<String>,
+}
+
+/// What a lock file says about its holder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockHolder {
+    pub pid: Option<u32>,
+    pub started: Option<String>,
+    /// The operation the holder is recording (DECISIONS §12.7).
+    pub op: Option<String>,
+    pub app: Option<String>,
+}
+
+/// Read the state lock of `state_dir` without taking it. `None` when
+/// no lock is held (or it cannot be read).
+pub fn lock_holder(state_dir: &Path) -> Option<LockHolder> {
+    let contents = std::fs::read_to_string(state_dir.join("lock")).ok()?;
+    let mut holder = LockHolder::default();
+    for line in contents.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        match key {
+            "pid" => holder.pid = value.parse().ok(),
+            "started" => holder.started = Some(value),
+            "op" => holder.op = Some(value),
+            "app" => holder.app = Some(value),
+            _ => {}
+        }
+    }
+    Some(holder)
 }
 
 impl StateLock {
@@ -252,6 +338,17 @@ impl StateLock {
     /// — the error message says which file and why).
     pub fn acquire(state_dir: &Path) -> Result<Self> {
         Self::acquire_with(state_dir, &|| None, &|_, _| true)
+    }
+
+    /// Name the operation this holder is recording, so readers can tell
+    /// `running` from `interrupted (unclosed)` (DECISIONS §12.7).
+    pub fn record_op(&self, app: &str, op: &str) -> std::io::Result<()> {
+        let mut contents = format!("pid {}\n", std::process::id());
+        if let Some(started) = &self.started {
+            contents.push_str(&format!("started {started}\n"));
+        }
+        contents.push_str(&format!("op {op}\napp {app}\n"));
+        std::fs::write(&self.path, contents)
     }
 
     /// Acquire the lock with stale-lock recovery (ADR-007): on
@@ -368,6 +465,7 @@ impl StateLock {
                 }
                 Ok(Self {
                     path: path.to_path_buf(),
+                    started: started.map(str::to_string),
                 })
             }
             Err(e) => Err(e),
@@ -525,6 +623,26 @@ mod tests {
         std::fs::write(&path, r#"{"version": 99, "applications": {}}"#).expect("write");
         let err = State::load(&path).expect_err("version mismatch");
         assert!(err.to_string().contains("version 99"));
+    }
+
+    #[test]
+    fn a_v1_state_is_read_and_backed_up_once_before_the_first_v2_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        let v1 = r#"{"version": 1, "applications": {"a": {"snapshots": []}}}"#;
+        std::fs::write(&path, v1).expect("write");
+        let state = State::load(&path).expect("a 2.x state is read");
+        assert!(state.is_v1());
+        state.save(&path).expect("save");
+        let backup = v1_backup_path(&path);
+        assert_eq!(std::fs::read_to_string(&backup).expect("backup"), v1);
+        let saved = State::load(&path).expect("load");
+        assert_eq!(saved.version, STATE_VERSION);
+        assert!(saved.applications.contains_key("a"));
+        // The backup is the original 2.x file: never overwritten.
+        std::fs::write(&path, r#"{"version": 1, "applications": {}}"#).expect("write");
+        State::load(&path).expect("load").save(&path).expect("save");
+        assert_eq!(std::fs::read_to_string(&backup).expect("backup"), v1);
     }
 
     #[test]

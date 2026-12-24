@@ -167,12 +167,24 @@ pub fn run_state(args: StateArgs) -> Result<()> {
 fn run_rebuild(args: StateRebuildArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     let state_dir = state_dir()?;
-    let _lock = state_lock(&state_dir)?;
+    let lock = state_lock(&state_dir)?;
+    crate::history::recorded(&lock, &state_dir, &app, "rebuild", None, |finish| {
+        rebuild(&args, &app, &state_dir, finish)
+    })
+}
+
+/// The rebuild proper, under the state lock.
+fn rebuild(
+    args: &StateRebuildArgs,
+    app: &vaultline_core::model::Application,
+    state_dir: &std::path::Path,
+    finish: &mut vaultline_core::history::Finish,
+) -> Result<()> {
     let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let opts = restic_storage_opts(&app)?;
+    let password = resolve_password(app)?;
+    let repo = repo_url(app)?;
+    let extra_envs = storage_envs(app)?;
+    let opts = restic_storage_opts(app)?;
     let state_path = state_dir.join("state.json");
     let mut state = State::load(&state_path)?;
 
@@ -218,6 +230,7 @@ fn run_rebuild(args: StateRebuildArgs) -> Result<()> {
     }
 
     let restored: Vec<String> = found.recovered.iter().map(|s| s.id.clone()).collect();
+    finish.snapshot_ids = restored.clone();
     if !found.recovered.is_empty() {
         adopt(&mut state, &app.name, found.recovered);
         state.save(&state_path)?;

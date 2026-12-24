@@ -55,7 +55,19 @@ pub struct BackupPruneArgs {
 pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     let state_dir = state_dir()?;
-    let _lock = state_lock(&state_dir)?;
+    let lock = state_lock(&state_dir)?;
+    let kind = if args.apply { "prune" } else { "prune-preview" };
+    crate::history::recorded(&lock, &state_dir, &app, kind, None, |_| {
+        prune(&args, &app, &state_dir)
+    })
+}
+
+/// The prune proper, under the state lock.
+fn prune(
+    args: &BackupPruneArgs,
+    app: &vaultline_core::model::Application,
+    state_dir: &std::path::Path,
+) -> Result<()> {
     let state_path = state_dir.join("state.json");
     let state = State::load(&state_path)?;
     let app_state = state
@@ -83,10 +95,10 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     // Reconcile with the engine (read-only, no lock): a recorded snapshot
     // the engine no longer holds must not count toward the policy.
     let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let storage_opts = restic_storage_opts(&app)?;
+    let password = resolve_password(app)?;
+    let repo = repo_url(app)?;
+    let extra_envs = storage_envs(app)?;
+    let storage_opts = restic_storage_opts(app)?;
     let engine_snapshots =
         restic.list_snapshots_no_lock(&repo, &password, &extra_envs, &storage_opts)?;
     let engine_has = |full_id: &str| {
@@ -100,7 +112,7 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         .into_iter()
         .partition(|s| engine_has(&s.engine_snapshot.snapshot_id));
 
-    let decisions = plan_by_policy(&present, &app);
+    let decisions = plan_by_policy(&present, app);
     let forget_count = decisions
         .iter()
         .filter(|d| d.action == RetentionAction::Forget)

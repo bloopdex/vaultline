@@ -9,6 +9,7 @@
 pub mod config;
 pub mod cron;
 pub mod error;
+pub mod history;
 pub mod manifest;
 pub mod model;
 pub mod retention;
