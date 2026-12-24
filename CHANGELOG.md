@@ -1,5 +1,93 @@
 # Changelog
 
+## Unreleased (2.0.x)
+
+### Fixes
+- With restic 0.16.4 (Ubuntu 24.04's package), a missing repository is
+  reported as "repository does not exist" again, instead of a generic
+  "restic failed: …". 0.16.4 words the error differently from later
+  versions. Found by the new restic 0.16.4 CI job; the exit code was
+  already 1.
+
+### CI
+- Two more ubuntu jobs run the full Linux gate against pinned restic
+  0.17.1 and 0.16.4.
+
+## 2.0.2 — 2026-12-24
+
+A maintenance release on the 2.0.x line: the remaining defects of the
+2.x stability audit (`docs/VAULTLINE-2X-STABILITY-AUDIT.md` §9), each
+with a regression test. No new features, no state or config format
+change, the same restic support as 2.0.1. The security advisory
+GHSA-qhhv-hjvj-4pwq is unchanged: affected 0.8.0–2.0.0, fixed in 2.0.1.
+
+### Fixes
+
+- **Volume restore onto a fresh host** (audit M9). A docker volume that
+  does not exist yet (a new host) failed the restore at
+  `docker volume inspect` before anything was copied; a missing
+  host-path volume directory failed the same way. Both are now created
+  by the restore. The restore containers use the volume's declared
+  `image` instead of a hardcoded `alpine`.
+- **An L6 rehearsal no longer writes into the live docker volume.**
+  Found during the M9 work: path targets were mirrored under the
+  rehearsal root, but docker volumes were restored into the production
+  volume (never overwriting, but adding files it lacked). They are now
+  mirrored under the rehearsal root like everything else.
+- **`path_map` matches whole path components** (audit M10):
+  `/srv/app` no longer rewrites `/srv/application`.
+- **Health checks** (audit M8): a connect timeout (a black-holed host
+  used to hold one probe for the OS timeout, minutes); an `https://`
+  URL is refused before probing instead of being sent as plain HTTP to
+  port 80.
+- **Percent-encoded database credentials** (`postgresql://app:p%40ss@…`)
+  are decoded, as libpq does. They used to reach the passfile /
+  `MYSQL_PWD` still encoded, so a correctly encoded URI never
+  authenticated.
+- **SQLite `integrity_check`** (L5 and `restore --verify`) passes only on
+  exactly `ok`. A substring test passed corruption reports containing
+  "broken" or an index named `ok_…`.
+- **`backup unlock`** no longer reports a lock it could not read as
+  gone; it is listed as remaining and the command fails, as for any
+  live lock.
+- **`backup prune`**: `--json` prints its document after the apply, with
+  `"applied"` reflecting the real outcome (it said `true` before
+  anything ran, even when the apply failed); with an empty state stdout
+  is still one JSON document; an apply that forgets nothing adds no
+  prune record (`last_prune_at` still advances), so the state file no
+  longer grows on every no-op run.
+- **`timer generate` / `timer install`**: `ExecStart=` quotes a binary
+  or config path containing spaces or quotes, and doubles `$`; a unit
+  that belongs to another application (app `x-verify`'s backup unit is
+  app `x`'s verification unit) is never overwritten.
+- **git sources**: the remote is passed after `--`, and URL credentials
+  are redacted from git's error text.
+- **`doctor`** reports, when this application's systemd units are
+  installed, whether `/etc/vaultline/<app>.env` exists and defines every
+  secret variable (names only; audit B6's doctor part).
+- **S3 over plain `http://`** is accepted with a warning, as plaintext FTP
+  is.
+
+### Behavior changes (read before upgrading)
+
+- An `https://` `wait_healthy` URL now fails the restore step (and warns
+  at validation). Use the application's plain `http://` endpoint.
+- A `%XX` sequence in a database URI's user name or password is now
+  decoded. A password that really contains `%` followed by two hex
+  digits must be written encoded (`%25`).
+- `backup prune --apply` no longer appends a record when it forgets
+  nothing.
+- `timer install` refuses to overwrite a unit whose `Description=` names
+  another application's job.
+
+### Not fixed in 2.0.2 (documented in `docs/limitations.md`)
+
+Signal handling (paused containers and staged dumps left after SIGTERM),
+HTTPS health checks, in-memory dumps and unvalidated mysqldump output,
+the system-wide known-hosts file, and state fields erased by a
+downgrade below 2.0.1 (audit M4: released binaries cannot be changed).
+These need a redesign or a new dependency and are 3.0 design input.
+
 ## 2.0.1 — 2026-12-24
 
 A security and stabilization release: it fixes every release blocker

@@ -67,7 +67,19 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let pending = app_state.operations.reclaim_pending();
 
     if live.is_empty() && !pending {
-        println!("no snapshots recorded for {} — nothing to prune", app.name);
+        let note = format!("no snapshots recorded for {} — nothing to prune", app.name);
+        if args.json {
+            // stdout stays one JSON document in --json mode (audit Low).
+            eprintln!("{note}");
+            println!(
+                "{}",
+                serde_json::json!({
+                    "plan": [], "kept": 0, "to_forget": 0, "missing": [], "applied": false,
+                })
+            );
+        } else {
+            println!("{note}");
+        }
         return Ok(());
     }
 
@@ -99,19 +111,16 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let kept_count = decisions.len() - forget_count;
     let missing_ids: Vec<&str> = missing.iter().map(|s| s.id.as_str()).collect();
 
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string(&serde_json::json!({
-                "plan": decisions,
-                "kept": kept_count,
-                "to_forget": forget_count,
-                "missing": missing_ids,
-                "applied": args.apply,
-            }))
-            .expect("decisions serialize")
-        );
-    } else {
+    // Printed once the outcome is known: `"applied": true` used to appear
+    // before anything was applied, even when the apply then failed.
+    let mut json_doc = serde_json::json!({
+        "plan": decisions,
+        "kept": kept_count,
+        "to_forget": forget_count,
+        "missing": missing_ids,
+        "applied": false,
+    });
+    if !args.json {
         for snapshot in &missing {
             println!(
                 "GONE\t{}\t{}\tthe engine no longer holds this snapshot (forgotten outside Vaultline, or lost); it holds no retention slot",
@@ -142,43 +151,44 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         }
     };
 
-    metrics::emit_u64("prune_runs", 1);
-    metrics::emit_u64("prune_snapshots_kept", kept_count as u64);
-    metrics::emit_u64("prune_snapshots_forgotten", forget_count as u64);
+    let outcome = (|| -> Result<()> {
+        metrics::emit_u64("prune_runs", 1);
+        metrics::emit_u64("prune_snapshots_kept", kept_count as u64);
+        metrics::emit_u64("prune_snapshots_forgotten", forget_count as u64);
 
-    if !args.apply {
-        let mut note = format!(
-            "dry run — nothing changed. Re-run with --apply to forget {forget_count} snapshot(s) and reclaim repository space."
-        );
-        if !missing.is_empty() {
-            note.push_str(&format!(
+        if !args.apply {
+            let mut note = format!(
+                "dry run — nothing changed. Re-run with --apply to forget {forget_count} snapshot(s) and reclaim repository space."
+            );
+            if !missing.is_empty() {
+                note.push_str(&format!(
                 " {} recorded snapshot(s) the engine no longer holds will be recorded as forgotten.",
                 missing.len()
             ));
-        }
-        if pending {
-            note.push_str(
+            }
+            if pending {
+                note.push_str(
                 " An earlier applied prune did not finish reclaiming space; --apply retries it.",
             );
+            }
+            say(&note);
+            return Ok(());
         }
-        say(&note);
-        return Ok(());
-    }
 
-    for snapshot in &missing {
-        warn!(
-            snapshot = snapshot.id,
-            engine_id = snapshot.engine_snapshot.snapshot_id,
-            "the engine no longer holds this snapshot; recording it as forgotten"
-        );
-    }
-    let mut forgotten: Vec<String> = missing.iter().map(|s| s.id.clone()).collect();
-    let mut engine_ids: Vec<String> = Vec::new();
-    for decision in &decisions {
-        if decision.action != RetentionAction::Forget {
-            continue;
+        for snapshot in &missing {
+            warn!(
+                snapshot = snapshot.id,
+                engine_id = snapshot.engine_snapshot.snapshot_id,
+                "the engine no longer holds this snapshot; recording it as forgotten"
+            );
         }
-        let snapshot = present
+        let mut forgotten: Vec<String> = missing.iter().map(|s| s.id.clone()).collect();
+        let mut engine_ids: Vec<String> = Vec::new();
+        for decision in &decisions {
+            if decision.action != RetentionAction::Forget {
+                continue;
+            }
+            let snapshot = present
             .iter()
             .find(|s| s.id == decision.snapshot_id)
             .ok_or_else(|| {
@@ -187,94 +197,106 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
                     "a retention decision references a snapshot that is not recorded — this is a bug",
                 )
             })?;
-        engine_ids.push(snapshot.engine_snapshot.snapshot_id.clone());
-        forgotten.push(decision.snapshot_id.clone());
-    }
+            engine_ids.push(snapshot.engine_snapshot.snapshot_id.clone());
+            forgotten.push(decision.snapshot_id.clone());
+        }
 
-    // Space left behind by an earlier applied prune whose `restic prune`
-    // did not complete (killed, network, lock): retried now, even when
-    // nothing new is forgotten — otherwise it would never be reclaimed.
-    let reclaim = !forgotten.is_empty() || pending;
+        // Space left behind by an earlier applied prune whose `restic prune`
+        // did not complete (killed, network, lock): retried now, even when
+        // nothing new is forgotten — otherwise it would never be reclaimed.
+        let reclaim = !forgotten.is_empty() || pending;
 
-    if !engine_ids.is_empty() {
-        restic.forget(&engine_ids, &repo, &password, &extra_envs, &storage_opts)?;
-    }
+        if !engine_ids.is_empty() {
+            restic.forget(&engine_ids, &repo, &password, &extra_envs, &storage_opts)?;
+        }
 
-    // Hygiene (ADR-007, the Phase 7 candidate): a forgotten snapshot's
-    // rehearsal directory holds only vaultline's own rehearsal artifacts
-    // for that snapshot — remove it with its snapshot.
-    let mut rehearsals_removed = 0usize;
-    if let Some(rehearsal) = &app.rehearsal {
-        for snapshot_id in &forgotten {
-            let dir = std::path::Path::new(&rehearsal.target)
-                .join(".vaultline-rehearsal")
-                .join(snapshot_id);
-            if dir.exists() {
-                match crate::restore::remove_tree_robust(&dir) {
-                    Ok(()) => {
-                        info!(dir = %dir.display(), "removed the forgotten snapshot's rehearsal directory");
-                        rehearsals_removed += 1;
+        // Hygiene (ADR-007, the Phase 7 candidate): a forgotten snapshot's
+        // rehearsal directory holds only vaultline's own rehearsal artifacts
+        // for that snapshot — remove it with its snapshot.
+        let mut rehearsals_removed = 0usize;
+        if let Some(rehearsal) = &app.rehearsal {
+            for snapshot_id in &forgotten {
+                let dir = std::path::Path::new(&rehearsal.target)
+                    .join(".vaultline-rehearsal")
+                    .join(snapshot_id);
+                if dir.exists() {
+                    match crate::restore::remove_tree_robust(&dir) {
+                        Ok(()) => {
+                            info!(dir = %dir.display(), "removed the forgotten snapshot's rehearsal directory");
+                            rehearsals_removed += 1;
+                        }
+                        Err(e) => warn!(
+                            dir = %dir.display(),
+                            error = %e,
+                            "cannot remove the forgotten snapshot's rehearsal directory; leaving it"
+                        ),
                     }
-                    Err(e) => warn!(
-                        dir = %dir.display(),
-                        error = %e,
-                        "cannot remove the forgotten snapshot's rehearsal directory; leaving it"
-                    ),
                 }
             }
         }
-    }
 
-    // Record the forget before reclaiming: snapshots stay immutable; the
-    // operations record notes what was forgotten and when, and whether the
-    // space is still to be reclaimed (ADR-012).
-    let summary = format!(
-        "{} snapshot(s) forgotten, {} kept; {} rehearsal director(y/ies) removed",
-        forgotten.len(),
-        kept_count,
-        rehearsals_removed
-    );
-    let now = Utc::now();
-    let mut state = State::load(&state_path)?;
-    let entry = state.applications.entry(app.name.clone()).or_default();
-    entry.operations.last_prune_at = Some(now);
-    entry.operations.prunes.push(PruneRecord {
-        at: now,
-        forgotten,
-        kept: kept_count,
-        reclaimed: !reclaim,
-    });
-    state.save(&state_path)?;
+        // Record the forget before reclaiming: snapshots stay immutable; the
+        // operations record notes what was forgotten and when, and whether the
+        // space is still to be reclaimed (ADR-012).
+        let summary = format!(
+            "{} snapshot(s) forgotten, {} kept; {} rehearsal director(y/ies) removed",
+            forgotten.len(),
+            kept_count,
+            rehearsals_removed
+        );
+        let now = Utc::now();
+        let mut state = State::load(&state_path)?;
+        let entry = state.applications.entry(app.name.clone()).or_default();
+        entry.operations.last_prune_at = Some(now);
+        // A run that forgot nothing adds no record (`last_prune_at` still
+        // notes it): every no-op apply used to append one, so the state file
+        // grew without bound (audit Low). A pending reclamation is already
+        // held by its own record.
+        if !forgotten.is_empty() {
+            entry.operations.prunes.push(PruneRecord {
+                at: now,
+                forgotten,
+                kept: kept_count,
+                reclaimed: !reclaim,
+            });
+        }
+        state.save(&state_path)?;
 
-    if !reclaim {
-        say(&format!(
-            "prune applied: {summary}; nothing to reclaim (restic prune not run)"
-        ));
-        return Ok(());
-    }
-    if let Err(e) = restic.prune(&repo, &password, &extra_envs, &storage_opts) {
-        return Err(VaultlineError::new(
-            e.kind,
-            format!(
-                "{summary} and recorded, but reclaiming repository space failed: {}. \
+        if !reclaim {
+            say(&format!(
+                "prune applied: {summary}; nothing to reclaim (restic prune not run)"
+            ));
+            return Ok(());
+        }
+        if let Err(e) = restic.prune(&repo, &password, &extra_envs, &storage_opts) {
+            return Err(VaultlineError::new(
+                e.kind,
+                format!(
+                    "{summary} and recorded, but reclaiming repository space failed: {}. \
                  Kept snapshots are untouched; the next `vaultline backup prune --apply` retries the reclamation",
-                e.message
-            ),
+                    e.message
+                ),
+            ));
+        }
+        let mut state = State::load(&state_path)?;
+        let entry = state.applications.entry(app.name.clone()).or_default();
+        for record in &mut entry.operations.prunes {
+            record.reclaimed = true;
+        }
+        state.save(&state_path)?;
+        let earlier = if pending {
+            " (including space an earlier interrupted prune left behind)"
+        } else {
+            ""
+        };
+        say(&format!(
+            "prune applied: {summary}; repository space reclaimed{earlier}"
         ));
+        Ok(())
+    })();
+    if args.json {
+        json_doc["applied"] = (args.apply && outcome.is_ok()).into();
+        println!("{json_doc}");
     }
-    let mut state = State::load(&state_path)?;
-    let entry = state.applications.entry(app.name.clone()).or_default();
-    for record in &mut entry.operations.prunes {
-        record.reclaimed = true;
-    }
-    state.save(&state_path)?;
-    let earlier = if pending {
-        " (including space an earlier interrupted prune left behind)"
-    } else {
-        ""
-    };
-    say(&format!(
-        "prune applied: {summary}; repository space reclaimed{earlier}"
-    ));
-    Ok(())
+    outcome
 }

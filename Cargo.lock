@@ -2611,7 +2611,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vaultline-cli"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -2630,7 +2630,7 @@ dependencies = [
 
 [[package]]
 name = "vaultline-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "cron",

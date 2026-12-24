@@ -295,20 +295,44 @@ impl Restic {
         let list = ["--no-lock", "list", "locks"];
         let output = self.run(&list, &[], repo, password, extra_envs, opts)?;
         self.ensure_success(&output)?;
+        let lock_ids = |stdout: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(stdout)
+                .split_whitespace()
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_string)
+                .collect()
+        };
         let mut locks = Vec::new();
-        for id in String::from_utf8_lossy(&output.stdout).split_whitespace() {
-            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                continue;
-            }
+        let mut unread = Vec::new();
+        for id in lock_ids(&output.stdout) {
             let cat = ["--no-lock", "cat", "lock"];
-            let lock = self.run(&cat, &[id.to_string()], repo, password, extra_envs, opts)?;
-            // A lock whose holder finished between the two calls is gone:
-            // nothing to report.
-            if let (true, Ok(value)) = (
+            let lock = self.run(
+                &cat,
+                std::slice::from_ref(&id),
+                repo,
+                password,
+                extra_envs,
+                opts,
+            )?;
+            match (
                 lock.status.success(),
                 serde_json::from_slice::<Value>(&lock.stdout),
             ) {
-                locks.push(value);
+                (true, Ok(value)) => locks.push(value),
+                _ => unread.push(id),
+            }
+        }
+        // A lock whose holder finished between the two calls is gone. Any
+        // other failure to read it (network, permissions, a damaged file)
+        // is NOT proof of that: it used to be counted as gone, so unlock
+        // could say "not locked" while a lock remained (audit Low). Only a
+        // second listing decides.
+        if !unread.is_empty() {
+            let output = self.run(&list, &[], repo, password, extra_envs, opts)?;
+            self.ensure_success(&output)?;
+            let still = lock_ids(&output.stdout);
+            for id in unread.into_iter().filter(|id| still.contains(id)) {
+                locks.push(serde_json::json!({ "id": id, "unreadable": true }));
             }
         }
         Ok(locks)
@@ -381,6 +405,15 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
         return ResticFailure::UnknownCommand;
     }
     if text.contains("repository does not exist") {
+        return ResticFailure::RepoMissing;
+    }
+    // restic 0.16.4 (Ubuntu 24.04's package) has no such message: a
+    // missing repository is "unable to open config file: stat …: no such
+    // file or directory" plus this hint (recorded in CI, 2026-12-24). The
+    // hint alone also follows other stat errors, so both must match.
+    if text.contains("Is there a repository at the following location?")
+        && text.contains("no such file or directory")
+    {
         return ResticFailure::RepoMissing;
     }
     // restic >= 0.17 exits 11 on lock contention ("unable to create lock
@@ -682,6 +715,28 @@ mod tests {
         assert_eq!(
             classify_failure(1, b"Fatal: repository does not exist\n"),
             ResticFailure::RepoMissing
+        );
+    }
+
+    #[test]
+    fn restic_0164_missing_local_repository_is_classified() {
+        // The exact stderr restic 0.16.4 printed for a missing local
+        // repository (CI run 51648082453, `backup unlock`).
+        assert_eq!(
+            classify_failure(
+                1,
+                b"Fatal: unable to open config file: stat /tmp/.tmp0wZL0H/repos/thornwa/config: no such file or directory\nIs there a repository at the following location?\n/tmp/.tmp0wZL0H/repos/thornwa\n"
+            ),
+            ResticFailure::RepoMissing
+        );
+        // The same hint after a different stat error is not a missing
+        // repository: it stays generic, with restic's own text shown.
+        assert_eq!(
+            classify_failure(
+                1,
+                b"Fatal: unable to open config file: stat /srv/repo/config: permission denied\nIs there a repository at the following location?\n/srv/repo\n"
+            ),
+            ResticFailure::Generic
         );
     }
 

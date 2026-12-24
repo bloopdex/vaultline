@@ -235,7 +235,13 @@ fn prune_apply_forgets_records_and_is_idempotent() {
     );
 
     // Idempotent: the forgotten ids no longer exist in the engine, so a
-    // second apply forgets nothing (but still records the run honestly).
+    // second apply forgets nothing. It advances last_prune_at but adds no
+    // record: one per no-op run grew the state file without bound (audit
+    // Low, changed in 2.0.2).
+    let first_prune_at = state["applications"]["thornwa"]["operations"]["last_prune_at"]
+        .as_str()
+        .expect("last_prune_at")
+        .to_string();
     let mut again = vaultline();
     fixture.envs(&mut again);
     again
@@ -253,7 +259,15 @@ fn prune_apply_forgets_records_and_is_idempotent() {
             .as_array()
             .expect("prunes")
             .len(),
-        2
+        1,
+        "a no-op apply adds no prune record"
+    );
+    let second_prune_at = state["applications"]["thornwa"]["operations"]["last_prune_at"]
+        .as_str()
+        .expect("last_prune_at");
+    assert!(
+        second_prune_at > first_prune_at.as_str(),
+        "the run is still noted"
     );
 }
 
@@ -1027,6 +1041,37 @@ fn unlock_never_removes_a_live_lock() {
         )));
 }
 
+/// Audit Low: a lock whose record cannot be read (here: `cat lock` fails)
+/// was counted as vanished, so unlock printed "not locked" and succeeded
+/// while the lock was still there.
+#[test]
+fn unlock_never_reports_an_unreadable_lock_as_gone() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let (mut holder, stdin) = fixture.hold_restic_lock();
+
+    let mut cmd = vaultline();
+    fixture.envs(&mut cmd);
+    let result = cmd
+        .env("VAULTLINE_RESTIC_BIN", fixture.restic_failing_on("cat"))
+        .args(["backup", "unlock", "--config"])
+        .arg(&fixture.config)
+        .assert();
+    drop(stdin);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    result
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("the repository is not locked").not())
+        .stderr(predicate::str::contains("still locked"))
+        .stderr(predicate::str::contains("could not be read"));
+}
+
 /// While another vaultline operation on this host is alive, unlock
 /// refuses before touching the repository: even a stale lock stays.
 #[test]
@@ -1166,6 +1211,13 @@ impl Fixture {
     /// A restic stand-in that behaves exactly like restic, except that
     /// `prune` fails as a dropped connection would.
     fn restic_failing_prune(&self) -> PathBuf {
+        self.restic_failing_on("prune")
+    }
+
+    /// A restic shim that fails any invocation naming `word` (e.g. `prune`,
+    /// `cat`) with a simulated connection loss, and runs the real restic
+    /// otherwise.
+    fn restic_failing_on(&self, word: &str) -> PathBuf {
         let real = restic_bin().expect("restic present (test is gated)");
         let real = if real.is_absolute() {
             real
@@ -1174,11 +1226,11 @@ impl Fixture {
         };
         #[cfg(windows)]
         {
-            let shim = self._dir.path().join("restic-failing-prune.cmd");
+            let shim = self._dir.path().join(format!("restic-failing-{word}.cmd"));
             std::fs::write(
                 &shim,
                 format!(
-                    "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"prune\" (echo Fatal: simulated connection loss during prune 1>&2 & exit /b 1)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+                    "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"{word}\" (echo Fatal: simulated connection loss during {word} 1>&2 & exit /b 1)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
                     real.display()
                 ),
             )
@@ -1187,11 +1239,11 @@ impl Fixture {
         }
         #[cfg(unix)]
         {
-            let shim = self._dir.path().join("restic-failing-prune");
+            let shim = self._dir.path().join(format!("restic-failing-{word}"));
             std::fs::write(
                 &shim,
                 format!(
-                    "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = prune ] && {{ echo 'Fatal: simulated connection loss during prune' >&2; exit 1; }}; done\nexec '{}' \"$@\"\n",
+                    "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = {word} ] && {{ echo 'Fatal: simulated connection loss during {word}' >&2; exit 1; }}; done\nexec '{}' \"$@\"\n",
                     real.display()
                 ),
             )
@@ -1210,6 +1262,44 @@ impl Fixture {
             .args(args)
             .assert()
     }
+}
+
+/// Audit Low: `--json` printed `"applied": true` before anything ran, so a
+/// failed apply still claimed success on stdout. And an empty state put a
+/// plain-text line on the machine channel.
+#[test]
+fn prune_json_reports_the_real_outcome_and_stays_json() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    let empty = fixture.prune(&["--json"]).success();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&empty.get_output().stdout).expect("stdout is one JSON document");
+    assert_eq!(payload["applied"], false);
+    assert_eq!(payload["kept"], 0);
+
+    for seed in 1..=3 {
+        fixture.backup_unique(seed);
+    }
+    let mut failing = vaultline();
+    fixture.envs(&mut failing);
+    let failed = failing
+        .env("VAULTLINE_RESTIC_BIN", fixture.restic_failing_prune())
+        .args(["backup", "prune", "--apply", "--json", "--config"])
+        .arg(&fixture.config)
+        .assert()
+        .failure();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&failed.get_output().stdout).expect("stdout is one JSON document");
+    assert_eq!(payload["applied"], false, "the apply failed");
+    assert_eq!(payload["to_forget"], 1);
+
+    let applied = fixture.prune(&["--apply", "--json"]).success();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&applied.get_output().stdout).expect("stdout is one JSON document");
+    assert_eq!(payload["applied"], true);
 }
 
 /// The forget succeeds, the reclamation fails: the failure says exactly
