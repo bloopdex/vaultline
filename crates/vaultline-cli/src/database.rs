@@ -63,6 +63,7 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
                     engine: DatabaseType::PostgreSql,
                     mechanism: "pg_dump -Fc".to_string(),
                     dump_format: DumpFormat::Custom,
+                    snapshot_path: None,
                 },
             )
         }
@@ -79,6 +80,7 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
                     mechanism: "mysqldump --single-transaction --routines --triggers --events"
                         .to_string(),
                     dump_format: DumpFormat::Sql,
+                    snapshot_path: None,
                 },
             )
         }
@@ -101,10 +103,15 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
                     engine: DatabaseType::Sqlite,
                     mechanism: "sqlite3 .backup (Online Backup API)".to_string(),
                     dump_format: DumpFormat::Sql,
+                    snapshot_path: None,
                 },
             )
         }
     };
+    let mut meta = meta;
+    meta.snapshot_path = Some(crate::restore::snapshot_path_of(
+        &dump_path.display().to_string(),
+    ));
 
     Ok(Capture {
         staging,

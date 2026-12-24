@@ -439,6 +439,12 @@ pub struct DatabaseSnapshotMeta {
     /// The consistency mechanism used, e.g. `pg_dump -Fc`.
     pub mechanism: String,
     pub dump_format: DumpFormat,
+    /// Where the dump sits inside the engine snapshot (the snapshot-path
+    /// form, e.g. `/tmp/.tmpAbC/main.dump`). Restores open exactly this
+    /// path; snapshots recorded before 2.0.1 lack it and fall back to the
+    /// file-name search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,6 +627,7 @@ mod tests {
                 engine: DatabaseType::PostgreSql,
                 mechanism: "pg_dump -Fc".to_string(),
                 dump_format: DumpFormat::Custom,
+                snapshot_path: None,
             }],
             configuration_metadata: ConfigMetadata {
                 note: "env references recorded, no values".to_string(),

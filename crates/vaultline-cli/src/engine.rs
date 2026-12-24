@@ -379,7 +379,7 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
 impl ResticFailure {
     /// Convert to a typed vaultline error; `stderr` supplies detail (the
     /// lock holder, the generic tail). It never receives the password.
-    fn into_error(self, stderr: &[u8]) -> VaultlineError {
+    pub(crate) fn into_error(self, stderr: &[u8]) -> VaultlineError {
         match self {
             ResticFailure::RepoMissing => VaultlineError::new(
                 ErrorKind::Operational,

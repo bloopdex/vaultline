@@ -370,6 +370,7 @@ mod tests {
                 engine: DatabaseType::PostgreSql,
                 mechanism: "pg_dump -Fc".to_string(),
                 dump_format: DumpFormat::Custom,
+                snapshot_path: None,
             }],
             configuration_metadata: ConfigMetadata {
                 note: "env references recorded, no values".to_string(),

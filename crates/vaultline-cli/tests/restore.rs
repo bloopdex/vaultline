@@ -1409,3 +1409,137 @@ application:
         "solo file"
     );
 }
+
+/// 2 MiB of incompressible bytes (xorshift): their blobs fill the largest
+/// pack, so corrupting that pack hits file CONTENT, not the tree metadata.
+fn write_random(path: &Path, seed: u64) {
+    let mut x = seed | 1;
+    let mut bytes = Vec::with_capacity(2 << 20);
+    while bytes.len() < 2 << 20 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        bytes.extend_from_slice(&x.to_le_bytes());
+    }
+    std::fs::write(path, bytes).expect("random file");
+}
+
+/// Overwrite bytes inside the repository's largest pack file.
+fn corrupt_largest_pack(repo: &Path) {
+    fn packs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read repo dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                packs(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    packs(&repo.join("data"), &mut all);
+    let largest = all
+        .into_iter()
+        .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .expect("a pack exists");
+    let mut permissions = std::fs::metadata(&largest).expect("stat").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false); // restic writes packs read-only
+    std::fs::set_permissions(&largest, permissions).expect("make writable");
+    let mut bytes = std::fs::read(&largest).expect("read pack");
+    for b in &mut bytes[4096..4096 + 64] {
+        *b ^= 0xA5;
+    }
+    std::fs::write(&largest, bytes).expect("write pack");
+}
+
+/// Audit H1 (reproduced 2026-12-24): restic reported "There were 3
+/// errors" for a corrupted pack, yet the restore printed "restore
+/// complete" and exited 0 with the file missing. A content error now fails
+/// the restore before promotion — and the raw recovery too.
+#[test]
+fn a_corrupted_repository_fails_the_restore_and_promotes_nothing() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    write_random(&fixture.uploads.join("big.bin"), 0x5eed);
+    fixture.backup();
+    corrupt_largest_pack(&fixture.repo);
+
+    vaultline()
+        .args(["restore", "latest", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(&fixture.restore_target)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("restic restore failed"))
+        .stdout(predicate::str::contains("restore complete").not());
+    assert!(
+        !fixture.restore_target.join("uploads").exists(),
+        "nothing may be promoted from a failed engine restore"
+    );
+
+    let raw_target = fixture._dir.path().join("raw-recovery");
+    vaultline()
+        .args(["restore", "latest", "--from-engine", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(&raw_target)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("restic restore failed"))
+        .stdout(predicate::str::contains("raw recovery complete").not());
+    assert!(
+        find_any(&raw_target, "hello.txt").is_none(),
+        "a failed raw recovery promotes nothing"
+    );
+}
+
+/// Audit M11: restic (≥ 0.17) overwrites existing files by default, and the
+/// runbook recovers into live roots such as /srv. The raw recovery stages
+/// first and promotes with the never-overwrite rule.
+#[test]
+fn from_engine_never_overwrites_existing_files() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let raw_target = fixture._dir.path().join("raw-recovery");
+    let recover = || {
+        let mut cmd = vaultline();
+        cmd.args(["restore", "latest", "--from-engine", "--config"])
+            .arg(&fixture.config)
+            .arg("--target")
+            .arg(&raw_target)
+            .env("VAULTLINE_TEST_PASSWORD", "test-password")
+            .env("VAULTLINE_STATE_DIR", fixture.state_dir());
+        cmd
+    };
+    recover().assert().success();
+    let hello = find_any(&raw_target, "hello.txt").expect("recovered");
+    std::fs::write(&hello, "edited on the recovery host").expect("edit");
+
+    recover()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("refusing to overwrite"));
+    assert_eq!(
+        std::fs::read_to_string(&hello).expect("read"),
+        "edited on the recovery host",
+        "an existing file is never overwritten"
+    );
+    assert!(
+        !raw_target.join(".vaultline").exists(),
+        "the staging area does not stay behind after success: {:?}",
+        std::fs::read_dir(&raw_target).map(|d| d.count())
+    );
+}
