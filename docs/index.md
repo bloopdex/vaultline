@@ -36,3 +36,5 @@ The documentation tree, organized by concern.
 - [VAULTLINE-2X-STABILITY-AUDIT.md](VAULTLINE-2X-STABILITY-AUDIT.md) — the
   2026-12-24 release-readiness audit of 2.x: validation evidence, confirmed
   defects, and the FAIL decision that gates 3.0 work
+- [3.0/](3.0/) — the 3.0 research, design and roadmap (proposed; no 3.0
+  code exists yet) and [ADR-013](adr/013-3.0-direction.md)

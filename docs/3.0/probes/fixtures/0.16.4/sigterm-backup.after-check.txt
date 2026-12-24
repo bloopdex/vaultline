@@ -1,0 +1,7 @@
+using temporary cache in /tmp/tmp.DnZr5724FA/cache/restic-check-cache-783767557
+create exclusive lock for repository
+repo already locked, waiting up to 0s for the lock
+unable to create lock in backend: repository is already locked by PID 2335 on ip-10-0-138-174 by runner (UID 1001, GID 1001)
+lock was created at 2026-12-24 18:57:57 (6.234774161s ago)
+storage ID f1525f1c
+the `unlock` command can be used to remove stale locks

@@ -1,0 +1,66 @@
+using temporary cache in /tmp/tmp.DnZr5724FA/cache/restic-check-cache-4281052482
+create exclusive lock for repository
+load indexes
+check all packs
+pack 4745b354508f822ce478f39ac4002767384cf2a7eb0a79cf2df89d8950b08db4: not referenced in any index
+pack bfbf459ea1bbbdfa490bebbd26cf511e4663579df87dc95e94dd91e66146c05b: not referenced in any index
+pack e89d0aa2d7e96e72763dd12b8529ee8f7d5474663b6156d8222e38136262fda4: not referenced in any index
+pack 00d3f8f3fe63fcdfa8324b6ed667d5ea9c4d0ca15d4e388dbaac4a0f4b1271e3: not referenced in any index
+pack 00ebef96578cc0527c6c0dbc443236e6898898b32f78949020ab387c590b34f2: not referenced in any index
+pack e0aa2568f31a405e594dd914569017ab20cd3ff7bd0ad07b022dd70b55729084: not referenced in any index
+pack c5b9bc37388319413034c792e2ce2b47d3b879a7f4e3db79dc6979f4bed5c963: not referenced in any index
+pack 87fce6ae38a587fc87eb81d6da6f771eec0d9fb50df082b163b018ec7f1fd9ba: not referenced in any index
+pack 283cc6c0d92015ce9fd1a373348994bec8d4aa9d948c769c6b7016dfe1dc7c5f: not referenced in any index
+pack fdc97b77ce48a96ee2026871c3ea9209b6b9de5cd8f91849896a2a31115d3347: not referenced in any index
+pack 2d9d1a94453e80b4e8060fc75eda2dd5a9cb240327af5c36f3303909e230cecb: not referenced in any index
+pack 1b7697d1a09c2675acde5b0d40121109418aab8890973fda6d5b7386e9994528: not referenced in any index
+pack 183b0a4200199c8c7132d4f5b09b95404d530113da4fc5f25630f3abdf41a314: not referenced in any index
+pack 503b530d04ba38446b3d90a50f1482c0dad8d0a95b2d12365d8c921381526226: not referenced in any index
+pack 9d863033a3862e6b9622d10657ba2018783e0684ce6e446ee903668c0c9313c4: not referenced in any index
+pack 419043f72539f006d3f64a025304f090765c2f10cb24a9c3c1615d582fe56f15: not referenced in any index
+pack 1fd25d389b72d09e9ed89ef9511ff6101650585a3c53c1a70d0afc2fb8165595: not referenced in any index
+pack dbd12830209e56e246b02f1fd89e871727fe287ed8f938aa8ecde2452ec4235e: not referenced in any index
+pack 182bce9d9852a0bf3168723ee7a149848e83889c211de83ad7f4499b3acf8a5d: not referenced in any index
+pack f84b12569c9366412dc3d39f4b0a04bfb8ca52b4f992c11456e7da81b50bedf6: not referenced in any index
+pack 322a3682cd2d106e812953e64972f6cd6c32a88953fbc15beaad941e5b1eb32a: not referenced in any index
+pack 54da7f54c15a4431e020c6dce9d543e459be356c1b259afc8438ba75c7cf04b6: not referenced in any index
+pack d96b3b12cea865d05bb2496d216386b64eac8379ef58b853a258d4b200935c2b: not referenced in any index
+pack b848d2c6e8626681b79f5a01a116e28f97be3e5b0fbec8c0b6cefb89fb88d6cb: not referenced in any index
+pack 0ea53c489bc066786f5fc00dd1067ec7177f5fe61a591589adf538a458f82b53: not referenced in any index
+pack 3e2e4590f5149f592f67bd6733862ed01539ff8239eea67e003a9eb89650c16a: not referenced in any index
+pack 03d9d5b96f24583ee2462005163191bc069c7c095da9e41659ebdbe980d9e3df: not referenced in any index
+pack 04d27062f3aa319988abede4e6a1a951fd1a7c3c4dddf85108045a957a1739d4: not referenced in any index
+pack a47e6a19018d60b336889c7012bcc7e3d2116710e3eba447e6449a72e9f740df: not referenced in any index
+pack a46d13174e1c7564bbc977df97dd4daa22e7a81ad6f230f03e17455d6a4ff812: not referenced in any index
+pack beb7a18ccefab60f4f9047907e7120a4c16d69e629239af782df6f7909787f7d: not referenced in any index
+pack 8f11d41b9c05013d4e0ccab262d029c752eb20a1aec97f0056a637911edf0c02: not referenced in any index
+pack ed14c18fc5670a489dc2531ec02ae6867fc86215ae21645367a95bfd2da3400b: not referenced in any index
+pack ef66267ebb39be5ba2d2da59eb0064ad662b336055360ef8aef82cad09cd0818: not referenced in any index
+pack 5cb7827523b9923217c7b70648b21b31209d27a04daa6b084e53ad2b29c6676b: not referenced in any index
+pack c8545721af2db24cb93cc983154100fd51d61603a4b8c743a828c6f8bcd0a3ca: not referenced in any index
+pack 5be5a22218c27efc49c630a9b3299e880d9aae7e8fa216cb609a0d108663f0e4: not referenced in any index
+pack dfd6be239561c4238d305c0111ff0f9c54f6bb81c1cc5d4bd180e150f6e20972: not referenced in any index
+pack 32a7cbcb3319ce7e45a61ba631bffdb11ee8020d3eb6cbf2695749671b8d4371: not referenced in any index
+pack a3bea8d7a0bfc8c35046ca9b49c707508a9a50e4af42ecfdda68d0d790bdf8f3: not referenced in any index
+pack 19764b3f89064d27e829d36c5087e61b9df25a2327f99d0ef42bf184eeadccc6: not referenced in any index
+pack 5beca78f67bbbec200a3489662ca1094be6777dc3769662fbe38c02cac200156: not referenced in any index
+pack f88d017313ec675081fc2871c425d34793a98014c0d13559aad52e6e9a21e74b: not referenced in any index
+pack a778b88205b006d25f9bee661c6a49ccc19ff6af7f3d714ffae9fad5425b3193: not referenced in any index
+pack 8dd980efb1222753309818ece0284f3e27bd290c865bfcfba76129d140d4a203: not referenced in any index
+pack 0e8d92ca5ec05852042cd7bcf6562bcf9e4518d81dab581e5d5591be68e250cf: not referenced in any index
+pack 1686ca93fe0aa9a7aa319c76d042c789fae785743d890a8c2e789c7d2da7a9da: not referenced in any index
+pack d314f8f496a62f4c1eeebac71175853d4923a91900979e6f4e4fe89615541baa: not referenced in any index
+pack 423cf15e33c206ea9b80e16b98e7d5d99ee792605f03b99d7264972449f3a54f: not referenced in any index
+pack 02daf2539f5fe623348ae1aa8c50d75f03e976873927c86d6b97376a58af6b38: not referenced in any index
+pack b1e1a8b0762bccc8fa23f279927edf534137ced93b8f34bf36c0574e7f18b6ce: not referenced in any index
+pack a2445b409e19312bc5bf91aff00b5249db003b3d8037d5a05e664bae946d4ffa: not referenced in any index
+pack 2927505a16d435261f20a73ad3bad62e804d255ab5135fc7646be3389876bad5: not referenced in any index
+pack c4f4993e8f03403fa652367519fedeaf001c4574abddbad7c38641791569bcbf: not referenced in any index
+pack ed5d1b2e4cc0e06e300d99b75cbc2c1619e67e3083e1cd436f03465dc2dcaeef: not referenced in any index
+pack a073eb137706c2c0efd311834b38be7dc6683a8106fb3f46d1f22ff6db89cba3: not referenced in any index
+56 additional files were found in the repo, which likely contain duplicate data.
+This is non-critical, you can run `restic prune` to correct this.
+check snapshots, trees and blobs
+[0:00]          0 snapshots
+
+no errors were found

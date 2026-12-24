@@ -1,0 +1,6 @@
+{"message_type":"verbose_status","action":"restored","item":"/tmp/tmp.1cr84xaJLq/rsrc/sub/c.txt","size":8}
+{"message_type":"verbose_status","action":"restored","item":"/tmp/tmp.1cr84xaJLq/rsrc/sub","size":0}
+{"message_type":"verbose_status","action":"restored","item":"/tmp/tmp.1cr84xaJLq/rsrc","size":0}
+{"message_type":"verbose_status","action":"restored","item":"/tmp/tmp.1cr84xaJLq","size":0}
+{"message_type":"verbose_status","action":"restored","item":"/tmp","size":0}
+{"message_type":"summary","total_files":2,"files_restored":5,"total_bytes":8,"bytes_restored":8}

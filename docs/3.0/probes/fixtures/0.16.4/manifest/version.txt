@@ -1,0 +1,1 @@
+restic 0.16.4 compiled with go1.21.6 on linux/amd64
