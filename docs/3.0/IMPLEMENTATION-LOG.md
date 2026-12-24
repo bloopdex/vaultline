@@ -65,6 +65,12 @@ result that was not observed.
   336 passed, 1 failed (`malicious_symlink_does_not_escape`, no symlink
   privilege here; CI runs it), 17 ignored (15 Docker, the 0.16.4
   refusal test, the 2.x downgrade test).
+- **CI** (run 51675045937, commit `450195d`): Linux 0.17.1 / 0.18.1 /
+  0.20.0 each 357 passed, 0 failed, 0 ignored, with
+  `v2_config_is_refused_by_the_2x_parser` executed in all three against
+  the checksum-verified 2.0.3 binary; Windows 337 passed, 0 failed, 17
+  ignored (15 Docker, the 0.16.4 refusal test, the 2.x downgrade test);
+  0.16.4 refusal job 1 passed; supply chain passed.
 - **Not yet / decided:**
   - `status` still reports the default policy's schedules; per-policy
     health is Phase 5;
