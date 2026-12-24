@@ -23,9 +23,26 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   now prints `{"snapshots": [...]}`. `schedule run --json` now prints one
   document, and its progress lines go to stderr.
 
+### Added
+- **The repository describes itself** ([docs/manifest-format.md](docs/manifest-format.md)).
+  - Every snapshot carries a redacted manifest
+    (`.vaultline/manifest.json`) and the tags `vaultline`,
+    `vl-format=1`, `vl-app=`, `vl-id=`, `vl-policy=` and
+    `vl-manifest=`.
+  - After each backup the manifest is read back. A manifest that cannot
+    be read back makes the backup exit 3, with the category
+    `manifest-unverified`.
+- **`vaultline state rebuild`** reconstructs the state from the
+  repository alone. It reports orphaned, corrupt, unsupported, gone and
+  legacy snapshots, and never deletes anything.
+- `backup run` adopts a snapshot that an interrupted run left
+  unrecorded.
+
 ### Changed
 - restic failures are classified by restic's exit code, never by message
   text.
+- Snapshot ids are fixed before capture (`<app>-<unix time>-<8 hex>`),
+  because the manifest carries them. Ids stay opaque.
 
 ## 2.0.3 — 2026-12-24
 

@@ -116,6 +116,7 @@ fn sample_snapshot(id: &str, timestamp: DateTime<Utc>) -> BackupSnapshot {
             reconstructs: vec!["uploads".to_string()],
         },
         incomplete: Vec::new(),
+        completeness_unknown: false,
     }
 }
 

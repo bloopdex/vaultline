@@ -260,6 +260,74 @@ impl Restic {
         self.snapshots_listing(&args, repo, password, extra_envs, opts)
     }
 
+    /// The Vaultline 3 snapshots of one application (`--tag a,b` is an AND
+    /// of both tags in restic).
+    pub fn list_tagged(
+        &self,
+        app: &str,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<Value>> {
+        let tag = format!("{},vl-app={app}", vaultline_core::manifest::TAG_MARKER);
+        let args = ["--no-lock", "--json", "snapshots", "--tag", tag.as_str()];
+        self.snapshots_listing(&args, repo, password, extra_envs, opts)
+    }
+
+    /// The bytes of one file inside a snapshot (`restic dump`).
+    pub fn dump(
+        &self,
+        snapshot_id: &str,
+        path: &str,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<u8>> {
+        let output = self.run(
+            &["--no-lock", "dump"],
+            &[snapshot_id.to_string(), path.to_string()],
+            repo,
+            password,
+            extra_envs,
+            opts,
+        )?;
+        self.ensure_success(&output)?;
+        Ok(output.stdout)
+    }
+
+    /// The listing fallback (probe §5): walk the snapshot tree for the one
+    /// path ending in `/.vaultline/manifest.json`. Costs a full tree walk,
+    /// so only `state rebuild` uses it, when the tag is missing or stale.
+    pub fn find_manifest_path(
+        &self,
+        snapshot_id: &str,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Option<String>> {
+        let output = self.run(
+            &["--no-lock", "--json", "ls"],
+            &[snapshot_id.to_string()],
+            repo,
+            password,
+            extra_envs,
+            opts,
+        )?;
+        self.ensure_success(&output)?;
+        let suffix = format!("/{}", vaultline_core::manifest::MANIFEST_RELATIVE_PATH);
+        Ok(parse_json_lines(&output.stdout)
+            .into_iter()
+            .find_map(|line| {
+                let path = line.get("path")?.as_str()?;
+                (line.get("type").and_then(Value::as_str) == Some("file")
+                    && path.ends_with(&suffix))
+                .then(|| path.to_string())
+            }))
+    }
+
     fn snapshots_listing(
         &self,
         args: &[&str],
@@ -283,12 +351,14 @@ impl Restic {
 
     /// Run a backup: the given paths enter the repository, the given glob
     /// patterns are excluded. Returns the engine's summary.
+    #[allow(clippy::too_many_arguments)]
     pub fn backup(
         &self,
         repo: &str,
         password: &str,
         paths: &[&Path],
         excludes: &[String],
+        tags: &[String],
         extra_envs: &[(String, String)],
         opts: &[String],
     ) -> Result<BackupSummary> {
@@ -296,6 +366,9 @@ impl Restic {
         command.arg("-r").arg(repo).args(["--json", "backup"]);
         for exclude in excludes {
             command.arg("--exclude").arg(exclude);
+        }
+        for tag in tags {
+            command.arg("--tag").arg(tag);
         }
         command.arg("--").args(paths);
         let output = command.output().map_err(|e| self.spawn_error(e))?;

@@ -68,6 +68,8 @@ pub enum Command {
     Timer(crate::timer::TimerArgs),
     /// Report the versioned surfaces (binary, state schema, engine).
     Version(VersionArgs),
+    /// Manage this host's state: rebuild it from the repository.
+    State(crate::rebuild::StateArgs),
 }
 
 impl Command {
@@ -93,6 +95,9 @@ impl Command {
             Command::Status(a) => ("status", a.json),
             Command::Timer(_) => ("timer", false),
             Command::Version(a) => ("version", a.json),
+            Command::State(s) => match &s.command {
+                crate::rebuild::StateCommand::Rebuild(a) => ("state-rebuild", a.json),
+            },
         }
     }
 }

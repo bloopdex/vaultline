@@ -417,6 +417,11 @@ pub struct BackupSnapshot {
     /// but lacks them — audit H3). Empty for a complete backup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub incomplete: Vec<String>,
+    /// Rebuilt from the repository (`state rebuild`): whether restic read
+    /// every source item is not recorded in the snapshot, so completeness
+    /// is unknown — never assumed complete (DECISIONS §12.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub completeness_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -649,6 +654,7 @@ mod tests {
                 reconstructs: vec!["uploads".to_string(), "main".to_string()],
             },
             incomplete: Vec::new(),
+            completeness_unknown: false,
         };
         let json = serde_json::to_string(&snapshot).expect("serialize");
         let back: BackupSnapshot = serde_json::from_str(&json).expect("deserialize");

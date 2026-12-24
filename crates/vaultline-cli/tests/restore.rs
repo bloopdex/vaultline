@@ -384,6 +384,310 @@ fn disaster_recovery_end_to_end() {
     assert!(out.contains("ok") && out.contains('3'), "{out}");
 }
 
+// -- The self-describing repository (D-1, DECISIONS §2) --------------------
+
+/// Run restic directly against the fixture repository.
+fn restic_raw(fixture: &Fixture, password: &str, args: &[&str]) -> std::process::Output {
+    Command::new(restic_bin().expect("gated"))
+        .arg("-r")
+        .arg(&fixture.repo)
+        .args(args)
+        .env("RESTIC_PASSWORD", password)
+        .env_remove("RESTIC_PASSWORD_FILE")
+        .env_remove("RESTIC_PASSWORD_COMMAND")
+        .output()
+        .expect("restic runs")
+}
+
+fn engine_snapshot_count(fixture: &Fixture, password: &str) -> usize {
+    let out = restic_raw(fixture, password, &["snapshots", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .expect("snapshots json")
+        .as_array()
+        .expect("array")
+        .len()
+}
+
+fn rebuild(fixture: &Fixture, password: &str) -> (Option<i32>, serde_json::Value) {
+    let out = vaultline()
+        .args(["state", "rebuild", "--json", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", password)
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .output()
+        .expect("run");
+    let doc = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "one JSON document ({e}): {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code(), doc)
+}
+
+/// The disaster-recovery test (Phase 2 acceptance): back up, lose the
+/// data AND the host state, rebuild the state from the repository alone,
+/// then run the procedure restore.
+#[test]
+fn disaster_recovery_from_the_repository_alone() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+
+    std::fs::remove_dir_all(&fixture.uploads).expect("destroy uploads");
+    std::fs::remove_file(&fixture.db_path).expect("destroy database");
+    std::fs::remove_dir_all(fixture.state_dir()).expect("destroy the host state");
+
+    let (code, doc) = rebuild(&fixture, "test-password");
+    assert_eq!(code, Some(0), "{doc}");
+    assert_eq!(doc["schema"], "vaultline.state-rebuild/1");
+    assert_eq!(doc["restored"].as_array().map(Vec::len), Some(1), "{doc}");
+    assert_eq!(doc["problems"].as_array().map(Vec::len), Some(0), "{doc}");
+
+    vaultline()
+        .args(["restore", "latest", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(&fixture.restore_target)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(fixture.restore_target.join("uploads/nested/data.txt"))
+            .expect("restored file"),
+        "nested data"
+    );
+    let check = sqlite3(&[
+        fixture
+            .restore_target
+            .join("restored.db")
+            .to_str()
+            .expect("utf8"),
+        "PRAGMA integrity_check; SELECT COUNT(*) FROM t;",
+    ]);
+    let out = String::from_utf8_lossy(&check.stdout);
+    assert!(out.contains("ok") && out.contains('3'), "{out}");
+
+    // A second rebuild finds nothing new and changes nothing.
+    let (code, doc) = rebuild(&fixture, "test-password");
+    assert_eq!(code, Some(0), "{doc}");
+    assert_eq!(doc["restored"].as_array().map(Vec::len), Some(0), "{doc}");
+    assert_eq!(doc["already_known"], 1, "{doc}");
+}
+
+/// Orphaned, unsupported and corrupt manifests are reported with exit 3,
+/// the good snapshots are still rebuilt, and nothing is ever deleted.
+#[test]
+fn rebuild_reports_bad_manifests_and_deletes_nothing() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let foreign = tempfile::tempdir().expect("tempdir");
+    std::fs::write(foreign.path().join("x.txt"), "x").expect("file");
+    let foreign_path = foreign.path().to_str().expect("utf8");
+    // Tagged as Vaultline's, with no manifest at all.
+    let out = restic_raw(
+        &fixture,
+        "test-password",
+        &[
+            "backup",
+            "--tag",
+            "vaultline",
+            "--tag",
+            "vl-app=thornwa",
+            "--tag",
+            "vl-id=thornwa-1-00000001",
+            foreign_path,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A manifest from a newer schema, found by the listing fallback.
+    std::fs::create_dir_all(foreign.path().join(".vaultline")).expect("dir");
+    std::fs::write(
+        foreign.path().join(".vaultline/manifest.json"),
+        r#"{"schema":"vaultline.manifest/9"}"#,
+    )
+    .expect("manifest");
+    let out = restic_raw(
+        &fixture,
+        "test-password",
+        &[
+            "backup",
+            "--tag",
+            "vaultline",
+            "--tag",
+            "vl-app=thornwa",
+            "--tag",
+            "vl-id=thornwa-2-00000002",
+            foreign_path,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A manifest that contradicts its tags.
+    std::fs::write(
+        foreign.path().join(".vaultline/manifest.json"),
+        r#"{"schema":"vaultline.manifest/1","id":"thornwa-3-00000003"}"#,
+    )
+    .expect("manifest");
+    let out = restic_raw(
+        &fixture,
+        "test-password",
+        &[
+            "backup",
+            "--tag",
+            "vaultline",
+            "--tag",
+            "vl-app=thornwa",
+            "--tag",
+            "vl-id=thornwa-3-00000003",
+            foreign_path,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let before = engine_snapshot_count(&fixture, "test-password");
+
+    std::fs::remove_dir_all(fixture.state_dir()).expect("destroy the host state");
+    let (code, doc) = rebuild(&fixture, "test-password");
+    assert_eq!(code, Some(3), "{doc}");
+    assert_eq!(doc["category"], "partial", "{doc}");
+    assert_eq!(doc["restored"].as_array().map(Vec::len), Some(1), "{doc}");
+    let states: Vec<&str> = doc["problems"]
+        .as_array()
+        .expect("problems")
+        .iter()
+        .filter_map(|p| p["state"].as_str())
+        .collect();
+    let mut sorted = states.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["corrupt", "orphaned", "unsupported"], "{doc}");
+    assert_eq!(
+        engine_snapshot_count(&fixture, "test-password"),
+        before,
+        "nothing deleted"
+    );
+}
+
+/// A run that made its snapshot but crashed before recording it is
+/// adopted by the next backup (crash safety, DECISIONS §2).
+#[test]
+fn the_next_backup_adopts_an_unrecorded_snapshot() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    // Simulate the crash window: the snapshot exists, the state lost it.
+    let state_path = fixture.state_dir().join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("state")).expect("json");
+    let lost = state["applications"]["thornwa"]["snapshots"][0]["id"].clone();
+    state["applications"]["thornwa"]["snapshots"] = serde_json::json!([]);
+    std::fs::write(&state_path, state.to_string()).expect("write state");
+
+    fixture.backup();
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("state")).expect("json");
+    let ids: Vec<&serde_json::Value> = state["applications"]["thornwa"]["snapshots"]
+        .as_array()
+        .expect("snapshots")
+        .iter()
+        .map(|s| &s["id"])
+        .collect();
+    assert_eq!(ids.len(), 2, "{state}");
+    assert_eq!(
+        ids[0], &lost,
+        "the adopted snapshot comes first (time order)"
+    );
+}
+
+/// The manifest is redacted (DECISIONS §6.1, §12.12): a hostile password
+/// appears in no form in the manifest bytes or in the state.
+#[test]
+fn the_manifest_never_holds_a_secret() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    let secret = r#"p@ss"w%rd \x:9"#;
+    let out = vaultline()
+        .args(["backup", "run", "--json", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", secret)
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .output()
+        .expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(doc["manifest"]["verified"], true, "{doc}");
+    let path = doc["manifest"]["path"].as_str().expect("manifest path");
+    let engine = doc["engine_snapshot"]["snapshot_id"]
+        .as_str()
+        .expect("engine id");
+    let dumped = restic_raw(&fixture, secret, &["dump", engine, path]);
+    assert!(
+        dumped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dumped.stderr)
+    );
+    let manifest = String::from_utf8_lossy(&dumped.stdout).to_string();
+    assert!(manifest.contains("vaultline.manifest/1"), "{manifest}");
+    let state = std::fs::read_to_string(fixture.state_dir().join("state.json")).expect("state");
+    let json_escaped = serde_json::to_string(secret).expect("escape");
+    let json_escaped = json_escaped.trim_matches('"');
+    let percent: String = secret
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    for haystack in [
+        &manifest,
+        &state,
+        &String::from_utf8_lossy(&out.stdout).to_string(),
+        &String::from_utf8_lossy(&out.stderr).to_string(),
+    ] {
+        for form in [secret, json_escaped, percent.as_str()] {
+            assert!(!haystack.contains(form), "secret form {form:?} leaked");
+        }
+    }
+}
+
 /// A WaitHealthy step polls the endpoint and the restore completes only
 /// when it answers.
 #[test]

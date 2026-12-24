@@ -483,6 +483,43 @@ password from the database's connection environment variable — never
 from the file, and never on a command line (PostgreSQL authentication
 travels through a temporary PGPASSFILE; MySQL through `MYSQL_PWD`).
 
+## `vaultline state rebuild`
+
+```sh
+vaultline state rebuild --config vaultline.yml [--json]
+```
+
+Rebuilds this host's state from the repository. It is for a new host,
+or after the state directory is lost.
+- It lists the application's tagged snapshots and reads each one's
+  manifest back with `restic dump`.
+- When the `vl-manifest` tag is missing or stale, it walks the snapshot
+  tree instead.
+- It validates each manifest against the snapshot's tags.
+- It records every snapshot the state does not hold yet.
+
+It never deletes or changes anything, either in the repository or in
+the existing state.
+
+Report lines (`--json`: `restored`, `already_known`, `problems`, `gone`,
+`legacy`):
+
+| Line | Meaning |
+|---|---|
+| `RESTORED` | recorded from its manifest (verification L1, completeness unknown) |
+| `ORPHANED` | tagged by Vaultline, but no manifest can be read |
+| `CORRUPT` | the manifest does not parse, or contradicts the tags |
+| `UNSUPPORTED` | the manifest schema is newer than this binary |
+| `GONE` | in state, but the repository no longer holds it |
+| `LEGACY` | a 2.x snapshot, known only to this state |
+
+Exit 0, or 3 when any tagged snapshot could not be rebuilt.
+
+`backup run` performs the same discovery cheaply before each backup
+(tag and dump only, no tree walk). A snapshot that an interrupted run
+left in the repository, but not in state, is therefore recorded by the
+next backup.
+
 ## Exit codes
 
 The full table, the categories and the `--json` document are in

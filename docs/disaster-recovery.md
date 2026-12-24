@@ -4,8 +4,13 @@ The defining scenario: the VPS dies completely. What survives is the
 restic repository (off-host storage) and the recovery definition (the
 `vaultline.yml` lives with the application's own repository — that is
 the point of the Application Recovery Definition). What does NOT
-survive is the state directory, which holds vaultline's record of
-snapshots (ids, manifests, verification levels). This runbook is the
+survive is the state directory, which holds Vaultline's record of
+snapshots (ids, manifests, verification levels).
+
+From 3.0, the repository describes itself. Every snapshot is tagged and
+carries its own redacted manifest, so `vaultline state rebuild`
+reconstructs the state directory from the repository alone
+([manifest-format.md](manifest-format.md)). This runbook is the
 complete honest path from nothing to a running application.
 
 ## What survives where
@@ -15,14 +20,18 @@ complete honest path from nothing to a running application.
 | the snapshot data (files, dumps, volumes) | the restic repository (local dir on another disk / S3 / SFTP) | yes — the repository IS the disaster copy |
 | the recovery definition (`vaultline.yml`) | the application's own repo, checked in | yes — copy it from git |
 | credentials (repo password env, database URLs) | environment variables | you re-set them on the new host |
-| the state directory (`state.json` + the lock) | the dead VPS | **only if you copied it offsite** — see below |
+| the state directory (`state.json` + the lock) | the dead VPS | no — but `vaultline state rebuild` recreates it from the repository (3.0 snapshots); see step 3 |
+| verification results (levels reached, dates) | the state directory | **no** — rebuilt snapshots start at L1; re-verify after the rebuild |
 
-## Step 0 (once, before the disaster): back up the state file
+## Step 0 (optional): copy the state file offsite
 
-The state file is one small JSON document (`$VAULTLINE_STATE_DIR/
-state.json`). Copy it offsite with the definition — e.g. check it into
-the app repo, or let another tool back it up. It is what turns
-`vaultline restore` into the full, procedure-driven recovery.
+`state rebuild` recovers every snapshot taken by Vaultline 3.0 or later.
+Two things live only in the state file:
+- the verification levels already reached;
+- the records of **2.x snapshots**, which carry no manifest.
+
+Until the last 2.x snapshot has aged out of retention, keep a copy of
+`$VAULTLINE_STATE_DIR/state.json` offsite, as 2.x required.
 
 ## The runbook
 
@@ -41,9 +50,23 @@ Every credential the definition names: the repository password env,
 the database connection env vars, the s3 env vars, `VAULTLINE_STATE_DIR`
 if you override it.
 
-### 3. Discover
+### 3. Rebuild the state and discover
 
-With the state file restored to the state directory:
+```sh
+vaultline state rebuild --config vaultline.yml
+```
+
+This prints one line per snapshot found, and exits 0 when every tagged
+snapshot was rebuilt.
+- `RESTORED` is a snapshot recorded from its in-repository manifest.
+- `ORPHANED`, `CORRUPT` and `UNSUPPORTED` name tagged snapshots whose
+  manifest is missing, invalid or from a newer Vaultline. The command
+  exits 3 when there are any.
+- Nothing in the repository is ever changed or deleted.
+
+Rebuilt snapshots start at verification L1, with completeness
+*unknown*. Whether restic could read every source item is not stored in
+the snapshot. Then:
 
 ```sh
 vaultline backup list --config vaultline.yml
@@ -70,10 +93,11 @@ databases, `restore_database` already ran pg_restore / mysql against
 the declared target — check the row counts and start the application;
 `wait_healthy` steps poll it if declared.
 
-## The raw-recovery fallback (state file lost)
+## The raw-recovery fallback (snapshots without a manifest)
 
-If the state file did not survive, the engine's own snapshot list is
-still the record of what exists:
+For a snapshot `state rebuild` cannot recover (a 2.x snapshot without a
+copied state file, or an orphaned one), the engine's own snapshot list
+is still the record of what exists:
 
 ```sh
 # plan: which engine snapshot would land where
@@ -87,8 +111,7 @@ This restores everything — the files, the dumps (`<name>.dump` for
 PostgreSQL, `<name>.db` for SQLite), the captured volumes — but NOT
 through the restore procedure: the manifest names live in the state
 record, so the operator picks the pieces (feed the dump to pg_restore,
-move the volume bytes). This is the honest degraded path — a reason to
-keep Step 0's copy.
+move the volume bytes). This is the honest degraded path.
 
 ## What the dogfooding proved
 
