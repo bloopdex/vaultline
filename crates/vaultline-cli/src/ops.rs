@@ -157,16 +157,16 @@ fn timer_env_check(units_installed: bool, env_file: &Path, names: &[String]) -> 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(env_file) {
-            if meta.permissions().mode() & 0o077 != 0 {
-                return check(
-                    CheckStatus::Warning,
-                    format!(
-                        "{} defines every secret variable but is readable by group or others; chmod 600 it",
-                        env_file.display()
-                    ),
-                );
-            }
+        if let Ok(meta) = std::fs::metadata(env_file)
+            && meta.permissions().mode() & 0o077 != 0
+        {
+            return check(
+                CheckStatus::Warning,
+                format!(
+                    "{} defines every secret variable but is readable by group or others; chmod 600 it",
+                    env_file.display()
+                ),
+            );
         }
     }
     check(
