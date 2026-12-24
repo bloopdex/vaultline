@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (2.0.x)
+
+### Fixes
+- With restic 0.16.4 (Ubuntu 24.04's package), a missing repository is
+  reported as "repository does not exist" again, instead of a generic
+  "restic failed: …". 0.16.4 words the error differently from later
+  versions. Found by the new restic 0.16.4 CI job; the exit code was
+  already 1.
+
+### CI
+- Two more ubuntu jobs run the full Linux gate against pinned restic
+  0.17.1 and 0.16.4.
+
 ## 2.0.2 — 2026-12-24
 
 A maintenance release on the 2.0.x line: the remaining defects of the

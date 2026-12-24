@@ -407,6 +407,15 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
     if text.contains("repository does not exist") {
         return ResticFailure::RepoMissing;
     }
+    // restic 0.16.4 (Ubuntu 24.04's package) has no such message: a
+    // missing repository is "unable to open config file: stat …: no such
+    // file or directory" plus this hint (recorded in CI, 2026-12-24). The
+    // hint alone also follows other stat errors, so both must match.
+    if text.contains("Is there a repository at the following location?")
+        && text.contains("no such file or directory")
+    {
+        return ResticFailure::RepoMissing;
+    }
     // restic >= 0.17 exits 11 on lock contention ("unable to create lock
     // in backend: repository is already locked by PID … on HOST"); the
     // code table below would misread that as a wrong password.
@@ -706,6 +715,28 @@ mod tests {
         assert_eq!(
             classify_failure(1, b"Fatal: repository does not exist\n"),
             ResticFailure::RepoMissing
+        );
+    }
+
+    #[test]
+    fn restic_0164_missing_local_repository_is_classified() {
+        // The exact stderr restic 0.16.4 printed for a missing local
+        // repository (CI run 51648082453, `backup unlock`).
+        assert_eq!(
+            classify_failure(
+                1,
+                b"Fatal: unable to open config file: stat /tmp/.tmp0wZL0H/repos/thornwa/config: no such file or directory\nIs there a repository at the following location?\n/tmp/.tmp0wZL0H/repos/thornwa\n"
+            ),
+            ResticFailure::RepoMissing
+        );
+        // The same hint after a different stat error is not a missing
+        // repository: it stays generic, with restic's own text shown.
+        assert_eq!(
+            classify_failure(
+                1,
+                b"Fatal: unable to open config file: stat /srv/repo/config: permission denied\nIs there a repository at the following location?\n/srv/repo\n"
+            ),
+            ResticFailure::Generic
         );
     }
 
