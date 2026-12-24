@@ -36,12 +36,12 @@ jobs:
           chmod +x restic
           ./restic version
       - name: Run the probes
-        run: bash scripts/probes/restic-3.0-probes.sh "$PWD/restic" "$RUNNER_TEMP/probe-${{ matrix.version }}"
+        run: bash scripts/probes/restic-manifest-probe.sh "$PWD/restic" "$RUNNER_TEMP/probe-${{ matrix.version }}"
       - name: Print the results
         run: |
           cd "$RUNNER_TEMP/probe-${{ matrix.version }}"
           for f in *.exit; do echo "${f%.exit}: exit $(cat "$f")"; done
       - uses: actions/upload-artifact@v7
         with:
-          name: restic-probe-${{ matrix.version }}
+          name: restic-manifest-probe-${{ matrix.version }}
           path: ${{ runner.temp }}/probe-${{ matrix.version }}
