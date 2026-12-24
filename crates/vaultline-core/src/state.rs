@@ -100,6 +100,21 @@ impl Operations {
     }
 }
 
+impl AppState {
+    /// The recorded snapshots no prune has forgotten — the only snapshots
+    /// retention may count. Records stay in the state file after a forget
+    /// (snapshots are immutable history); counting them let a vanished
+    /// snapshot hold a keep slot, so a real one was forgotten instead
+    /// (audit H2).
+    pub fn live_snapshots(&self) -> Vec<BackupSnapshot> {
+        self.snapshots
+            .iter()
+            .filter(|s| !self.operations.is_pruned(&s.id))
+            .cloned()
+            .collect()
+    }
+}
+
 impl State {
     pub fn new() -> Self {
         Self::default()

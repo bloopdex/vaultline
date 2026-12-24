@@ -1291,3 +1291,167 @@ fn a_forget_without_a_record_is_recorded_and_reclaimed() {
         .stdout(predicate::str::contains("0 snapshot(s) forgotten, 2 kept"))
         .stdout(predicate::str::contains("restic prune not run"));
 }
+
+impl Fixture {
+    /// The recorded snapshots, oldest first: (vaultline id, engine id).
+    fn recorded(&self) -> Vec<(String, String)> {
+        let state: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(self.state_dir().join("state.json")).expect("state"),
+        )
+        .expect("json");
+        state["applications"]["thornwa"]["snapshots"]
+            .as_array()
+            .expect("snapshots")
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().expect("id").to_string(),
+                    s["engine_snapshot"]["snapshot_id"]
+                        .as_str()
+                        .expect("engine id")
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn engine_ids(&self) -> Vec<String> {
+        let out = self.restic(&["--json", "snapshots"]);
+        let values: Vec<serde_json::Value> =
+            serde_json::from_slice(&out.stdout).expect("snapshots json");
+        values
+            .iter()
+            .map(|v| v["id"].as_str().expect("id").to_string())
+            .collect()
+    }
+}
+
+/// Audit H2 (reproduced 2026-12-24): with `keep_last: 2`, the newest
+/// snapshot forgotten outside Vaultline still held a KEEP slot, so
+/// `--apply` forgot the oldest real one and a single snapshot remained.
+/// A vanished snapshot now holds no slot — in the dry run and the apply
+/// alike — and is recorded as forgotten.
+#[test]
+fn an_out_of_band_forget_never_costs_a_kept_snapshot() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..3 {
+        fixture.backup();
+    }
+    let recorded = fixture.recorded();
+    let (newest_id, newest_engine) = recorded.last().expect("three recorded").clone();
+    let forget = fixture.restic(&["forget", &newest_engine]);
+    assert!(
+        forget.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forget.stderr)
+    );
+
+    let dry = fixture.prune(&["--json"]).success();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&dry.get_output().stdout).expect("json plan");
+    assert_eq!(payload["kept"], 2, "{payload}");
+    assert_eq!(payload["to_forget"], 0, "{payload}");
+    assert_eq!(payload["missing"][0], newest_id.as_str(), "{payload}");
+    fixture
+        .prune(&[])
+        .success()
+        .stdout(predicate::str::contains(format!("GONE\t{newest_id}")))
+        .stdout(predicate::str::contains(format!("KEEP\t{newest_id}")).not());
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+    assert_eq!(
+        fixture.engine_snapshot_count(),
+        2,
+        "keep_last 2 keeps both real snapshots"
+    );
+    let prunes = fixture.prunes();
+    assert_eq!(prunes[0]["forgotten"][0], newest_id.as_str());
+}
+
+/// A policy change must not resurrect snapshots an earlier prune forgot:
+/// they neither reappear in the plan (no stale KEEP/FORGET lines) nor hold
+/// a slot that a real snapshot needs.
+#[test]
+fn already_forgotten_snapshots_never_reenter_the_plan() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..3 {
+        fixture.backup();
+    }
+    let forgotten_id = fixture.recorded()[0].0.clone();
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+
+    // keep_last 2 → 3, then one more backup: the plan holds exactly the
+    // three snapshots that exist, and keeps all of them.
+    let config = std::fs::read_to_string(&fixture.config).expect("config");
+    std::fs::write(
+        &fixture.config,
+        config.replace("keep_last: 2", "keep_last: 3"),
+    )
+    .expect("policy change");
+    fixture.backup();
+
+    fixture
+        .prune(&[])
+        .success()
+        .stdout(predicate::str::contains(&forgotten_id).not())
+        .stdout(predicate::str::contains("policy keeps 3 of 3"));
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("0 snapshot(s) forgotten, 3 kept"));
+    assert_eq!(fixture.engine_snapshot_count(), 3);
+}
+
+/// An engine snapshot Vaultline never recorded (another tool, a partial
+/// run before 2.0.1) is never forgotten and never counted.
+#[test]
+fn unrecorded_engine_snapshots_are_never_forgotten() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup(); // creates the repository
+    let outside = fixture._dir.path().join("outside.txt");
+    std::fs::write(&outside, "not vaultline's").expect("file");
+    let made = fixture.restic(&["backup", outside.to_str().expect("utf8")]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let foreign: Vec<String> = fixture
+        .engine_ids()
+        .into_iter()
+        .filter(|id| !fixture.recorded().iter().any(|(_, e)| e == id))
+        .collect();
+    assert_eq!(foreign.len(), 1, "fixture: one unrecorded snapshot");
+    for _ in 0..2 {
+        fixture.backup();
+    }
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+    let left = fixture.engine_ids();
+    assert!(
+        left.contains(&foreign[0]),
+        "the unrecorded snapshot survives"
+    );
+    assert_eq!(left.len(), 3, "two kept + the unrecorded one: {left:?}");
+}

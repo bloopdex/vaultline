@@ -148,13 +148,32 @@ impl Restic {
         extra_envs: &[(String, String)],
         opts: &[String],
     ) -> Result<Vec<Value>> {
-        let output = self
-            .command(password, extra_envs, opts)
-            .arg("-r")
-            .arg(repo)
-            .args(["--json", "snapshots"])
-            .output()
-            .map_err(|e| self.spawn_error(e))?;
+        self.snapshots_listing(&["--json", "snapshots"], repo, password, extra_envs, opts)
+    }
+
+    /// The same listing without taking a repository lock — strictly
+    /// read-only, for the prune dry-run (which must not even create a lock
+    /// file).
+    pub fn list_snapshots_no_lock(
+        &self,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<Value>> {
+        let args = ["--no-lock", "--json", "snapshots"];
+        self.snapshots_listing(&args, repo, password, extra_envs, opts)
+    }
+
+    fn snapshots_listing(
+        &self,
+        args: &[&str],
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<Value>> {
+        let output = self.run(args, &[], repo, password, extra_envs, opts)?;
         self.ensure_success(&output)?;
         let mut snapshots = Vec::new();
         for line in parse_json_lines(&output.stdout) {
