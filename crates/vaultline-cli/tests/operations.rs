@@ -475,7 +475,14 @@ fn timer_generate_writes_unit_files() {
         .arg("--out")
         .arg(&out_dir);
     fixture.envs(&mut cmd);
-    cmd.assert().success();
+    // A distinctive secret in the generating shell must never reach a unit.
+    cmd.env("VAULTLINE_TEST_PASSWORD", "unit-Secret-UNIQUE-7731");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "VAULTLINE_TEST_PASSWORD from /etc/vaultline/thornwa.env",
+        ))
+        .stdout(predicate::str::contains("unit-Secret-UNIQUE-7731").not());
 
     let service =
         std::fs::read_to_string(out_dir.join("vaultline-thornwa.service")).expect("service");
@@ -488,7 +495,16 @@ fn timer_generate_writes_unit_files() {
     assert!(service.contains("ExecStart="), "{service}");
     assert!(service.contains("backup run --config"), "{service}");
     assert!(service.contains("[Service]\nType=oneshot"), "{service}");
-    assert!(timer.contains("OnCalendar=*-*-* 3:0:00"), "{timer}");
+    // Regression (audit H5): secrets come from a root-only env file.
+    assert!(
+        service.contains("\nEnvironmentFile=-/etc/vaultline/thornwa.env\n"),
+        "{service}"
+    );
+    for unit in [&service, &timer, &verify_service, &verify_timer] {
+        assert!(!unit.contains("unit-Secret-UNIQUE-7731"), "{unit}");
+        assert!(!unit.contains("test-password"), "{unit}");
+    }
+    assert!(timer.contains("OnCalendar=*-*-* 3:0:00 UTC"), "{timer}");
     assert!(timer.contains("Persistent=true"), "{timer}");
     assert!(timer.contains("Unit=vaultline-thornwa.service"), "{timer}");
     assert!(timer.contains("WantedBy=timers.target"), "{timer}");
@@ -496,10 +512,9 @@ fn timer_generate_writes_unit_files() {
         verify_service.contains("backup verify latest"),
         "{verify_service}"
     );
-    // "0 3 * * 1" is Sunday in the crate's day-of-week range (1..=7,
-    // Sunday=1) — the translation carries that.
+    // "0 3 * * 1" is Monday (standard cron numbering, 0/7 = Sunday).
     assert!(
-        verify_timer.contains("OnCalendar=Sun *-*-* 3:0:00"),
+        verify_timer.contains("OnCalendar=Mon *-*-* 3:0:00 UTC"),
         "{verify_timer}"
     );
 
@@ -522,6 +537,39 @@ fn timer_generate_writes_unit_files() {
         .failure()
         .code(2)
         .stderr(predicate::str::contains("no schedules declared"));
+
+    // Where systemd exists (the Linux CI job), it must accept what we
+    // generate: the UTC calendar expressions and the unit files.
+    #[cfg(target_os = "linux")]
+    {
+        let analyze = |args: &[&std::ffi::OsStr]| {
+            std::process::Command::new("systemd-analyze")
+                .args(args)
+                .output()
+        };
+        match analyze(&["--version".as_ref()]) {
+            Err(_) => skip("systemd-analyze not available"),
+            Ok(_) => {
+                for expr in ["*-*-* 3:0:00 UTC", "Mon *-*-* 3:0:00 UTC"] {
+                    let out = analyze(&["calendar".as_ref(), expr.as_ref()]).expect("run");
+                    assert!(
+                        out.status.success(),
+                        "systemd rejects {expr}: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                let units: Vec<std::path::PathBuf> = ["service", "timer"]
+                    .iter()
+                    .map(|ext| out_dir.join(format!("vaultline-thornwa.{ext}")))
+                    .collect();
+                let mut args: Vec<&std::ffi::OsStr> = vec!["verify".as_ref()];
+                args.extend(units.iter().map(|p| p.as_os_str()));
+                let out = analyze(&args).expect("run");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "systemd-analyze verify: {stderr}");
+            }
+        }
+    }
 }
 
 /// timer install is a Linux-only command; elsewhere it refuses clearly.

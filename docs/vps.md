@@ -120,7 +120,26 @@ The verification level actually reached is recorded in the state file;
 
 Vaultline does not ship a daemon: it generates systemd units from the
 definition's schedules (ADR-005). Set `schedule` (backups) and
-`verification.schedule` (5-field cron strings) in `vaultline.yml`, then:
+`verification.schedule` (5-field cron strings, **evaluated in UTC**;
+day-of-week `0`/`7` = Sunday, `1-5` = Monday–Friday) in `vaultline.yml`,
+then:
+
+systemd services do **not** inherit your shell's environment, so a
+variable you `export`ed before `timer install` never reaches a scheduled
+run. Each generated service reads its secrets from
+`/etc/vaultline/<app>.env` (`EnvironmentFile=`); the unit files never
+contain a secret. `timer generate`/`install` print the variable names
+that file must define:
+
+```sh
+sudo install -d -m 700 /etc/vaultline
+sudo install -m 600 /dev/null /etc/vaultline/my-app.env
+sudoedit /etc/vaultline/my-app.env   # one KEY=value per line, e.g.
+                                     # RESTIC_PASSWORD_MY_APP=...
+```
+
+Keep it `root:root` and `0600`. If the file is missing the service
+still starts, and `vaultline` fails with the name of the unset variable.
 
 ```sh
 # Review the units first:

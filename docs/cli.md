@@ -387,8 +387,8 @@ vaultline schedule run [--config <path>] [--json]
 
 The portable due-ness executor (ADR-005) — for hosts without systemd,
 or for exercising the same logic the timers express. A job is due when
-its cron has an occurrence strictly after the job's last run that has
-already arrived ("never ran" is due immediately); the anchors are the
+its cron (evaluated in UTC) has an occurrence strictly after the job's
+last run that has already arrived ("never ran" is due immediately); the anchors are the
 newest snapshot timestamp (backups) and `operations.last_verify_at`
 (verification). Runs the due jobs and explains what ran and why. The
 verification attempt time is recorded before the run — a failing
@@ -422,8 +422,13 @@ derived artifacts): one service+timer pair per declared schedule —
 `vaultline-<app>.timer` runs `backup run` from `application.schedule`,
 `vaultline-<app>-verify.timer` runs `backup verify latest` from
 `verification.schedule` — each with the cron translated to
-`OnCalendar` and `Persistent=true` (a run missed while the host was
-down is caught up). A definition with no schedules generates nothing
+`OnCalendar` (with an explicit `UTC` zone — the same instant
+`schedule run` uses) and `Persistent=true` (a run missed while the host
+was down is caught up). Each service reads its secrets from
+`/etc/vaultline/<app>.env` (`EnvironmentFile=`, root-only `0600`,
+`KEY=value` lines) — a systemd service never sees your shell's
+exports, and the units never contain a secret; the command prints the
+variable names that file must define (docs/vps.md §7). A definition with no schedules generates nothing
 and errors. A schedule the cron engine accepts but OnCalendar cannot
 express is refused with a clear error (validation warns about it up
 front).
