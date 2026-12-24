@@ -241,6 +241,7 @@ mod tests {
             restore_metadata: RestoreMetadata {
                 reconstructs: Vec::new(),
             },
+            incomplete: Vec::new(),
         }
     }
 

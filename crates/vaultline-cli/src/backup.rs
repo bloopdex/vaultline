@@ -945,6 +945,12 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         }
     }
 
+    // Load the state BEFORE restic writes anything: a state file that is
+    // corrupt or from a newer Vaultline fails here, not after the engine
+    // has made a snapshot nothing would record.
+    let state_path = state_dir.join("state.json");
+    State::load(&state_path)?;
+
     let started = Instant::now();
     restic.init_if_needed(&repo, &password, &extra_envs, &storage_opts)?;
     let path_refs: Vec<&Path> = backup_paths.iter().map(|p| p.as_path()).collect();
@@ -1005,9 +1011,9 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
             verified_at: engine_verified.then_some(now),
         },
         restore_metadata: RestoreMetadata { reconstructs },
+        incomplete: summary.unreadable.clone(),
     };
 
-    let state_path = state_dir.join("state.json");
     let mut state = State::load(&state_path)?;
     state.record_snapshot(&app.name, snapshot.clone());
     state.save(&state_path)?;
@@ -1021,6 +1027,11 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     metrics::emit_u64("backup_files_new", summary.files_new);
     metrics::emit_u64("backup_bytes_processed", summary.total_bytes_processed);
 
+    let verdict = if snapshot.incomplete.is_empty() {
+        "backup complete"
+    } else {
+        "backup INCOMPLETE"
+    };
     if args.json {
         println!(
             "{}",
@@ -1028,13 +1039,27 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         );
     } else {
         println!(
-            "backup complete: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
+            "{verdict}: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
             snapshot.id,
             snapshot.engine_snapshot.snapshot_id,
             highest_level.to_number(),
             summary.files_new,
             summary.total_bytes_processed
         );
+    }
+    if !snapshot.incomplete.is_empty() {
+        metrics::emit_u64("backup_unreadable_items", snapshot.incomplete.len() as u64);
+        // Recorded (it is a real snapshot holding everything else), but
+        // never reported as success: the exit code says so.
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "the backup is INCOMPLETE: snapshot {} was recorded, but {} source item(s) could not be read (first: {}). Fix the access problem and back up again",
+                snapshot.id,
+                snapshot.incomplete.len(),
+                snapshot.incomplete[0]
+            ),
+        ));
     }
     Ok(())
 }

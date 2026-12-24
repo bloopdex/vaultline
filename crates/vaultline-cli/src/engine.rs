@@ -52,6 +52,8 @@ pub struct BackupSummary {
     pub snapshot_id: String,
     pub files_new: u64,
     pub total_bytes_processed: u64,
+    /// Source items restic could not read (exit 3); empty when complete.
+    pub unreadable: Vec<String>,
 }
 
 impl Restic {
@@ -204,6 +206,14 @@ impl Restic {
         }
         command.arg("--").args(paths);
         let output = command.output().map_err(|e| self.spawn_error(e))?;
+        // Exit 3: "at least one source file could not be read" — restic
+        // still wrote the snapshot (its summary is on stdout). It is a
+        // real, incomplete snapshot, never "repository does not exist".
+        if output.status.code() == Some(3) {
+            let mut summary = parse_backup_summary(&output.stdout)?;
+            summary.unreadable = unreadable_items(&output.stderr);
+            return Ok(summary);
+        }
         self.ensure_success(&output)?;
         parse_backup_summary(&output.stdout)
     }
@@ -375,8 +385,10 @@ pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
         return ResticFailure::Locked;
     }
     match code {
-        // 3: historical "repository does not exist" (pre-0.19 restic).
-        3 => ResticFailure::RepoMissing,
+        // 3 is not a repository state: restic's backup exits 3 when it
+        // made the snapshot but could not read some source data (handled
+        // in `backup`). A missing repository is recognized by its message
+        // above, in every restic generation.
         // 10: restic 0.19.x "repository does not exist"; historically the
         // lock code. The message disambiguates.
         10 => {
@@ -541,6 +553,7 @@ fn parse_backup_summary(stdout: &[u8]) -> Result<BackupSummary> {
                     .get("total_bytes_processed")
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
+                unreadable: Vec::new(),
             });
         }
     }
@@ -550,9 +563,60 @@ fn parse_backup_summary(stdout: &[u8]) -> Result<BackupSummary> {
     ))
 }
 
+/// The source items a backup could not read, from restic's `--json`
+/// error lines (`{"message_type":"error","item":…,"error":{"message":…}}`).
+/// Lines that are not JSON (older restic) are kept verbatim, so nothing
+/// restic reported is dropped.
+fn unreadable_items(stderr: &[u8]) -> Vec<String> {
+    let mut items = Vec::new();
+    for line in String::from_utf8_lossy(stderr).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(value) => {
+                if value.get("message_type").and_then(Value::as_str) != Some("error") {
+                    continue;
+                }
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unreadable");
+                items.push(match value.get("item").and_then(Value::as_str) {
+                    Some(item) if !message.contains(item) => format!("{item}: {message}"),
+                    _ => message.to_string(),
+                });
+            }
+            Err(_) if line.starts_with("Warning:") => {}
+            Err(_) => items.push(line.to_string()),
+        }
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// restic 0.20's exit-3 stderr (path shortened): the backup made a
+    /// snapshot but could not read one file — audit H3.
+    #[test]
+    fn exit_3_is_a_partial_backup_never_a_missing_repository() {
+        let stderr = br#"{"message_type":"error","error":{"message":"open C:\\src\\locked.txt: The process cannot access the file because it is being used by another process."},"during":"archival","item":"C:\\src\\locked.txt"}
+{"message_type":"exit_error","code":3,"message":"Warning: at least one source file could not be read"}
+"#;
+        assert_eq!(classify_failure(3, stderr), ResticFailure::Generic);
+        let items = unreadable_items(stderr);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].contains("locked.txt"), "{items:?}");
+        // Older restic prints plain text.
+        let plain = b"error: open /srv/a: permission denied\nWarning: at least one source file could not be read\n";
+        assert_eq!(
+            unreadable_items(plain),
+            vec!["error: open /srv/a: permission denied"]
+        );
+    }
 
     #[test]
     fn restic_019_missing_repo_is_classified() {

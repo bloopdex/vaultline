@@ -418,3 +418,103 @@ fn quiesce_rule_runs_before_capture() {
         "the quiesce rule must have produced its marker before capture"
     );
 }
+
+/// Make `path` unreadable for other processes while the guard lives:
+/// Windows holds it open with no sharing; Unix drops every permission
+/// (returns None where the test process could still read it — root).
+struct Unreadable {
+    #[cfg(windows)]
+    _handle: std::fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+impl Unreadable {
+    fn hold(path: &Path) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .ok()?;
+            Some(Self { _handle: handle })
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).ok()?;
+            if std::fs::File::open(path).is_ok() {
+                return None; // root reads anyway — no unreadable file possible
+            }
+            Some(Self {
+                path: path.to_path_buf(),
+            })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+/// Audit H3 (reproduced 2026-12-24): restic made the snapshot but could
+/// not read one file (exit 3); Vaultline said "repository does not exist"
+/// and recorded nothing. The snapshot is now recorded as incomplete, named
+/// with the unreadable item, and the run exits non-zero.
+#[test]
+fn an_unreadable_source_file_is_an_incomplete_backup_not_a_missing_repository() {
+    let Some(mut cmd) = backup_cmd() else {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    };
+    let fixture = Fixture::new();
+    let locked = fixture.uploads.join("locked.txt");
+    std::fs::write(&locked, "cannot be read").expect("file");
+    let Some(guard) = Unreadable::hold(&locked) else {
+        skip("this process can read any file (root): no unreadable source possible");
+        return;
+    };
+    let state_dir = fixture._dir.path().join("state");
+    cmd.args(["backup", "run", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", &state_dir)
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("backup INCOMPLETE"))
+        .stderr(predicate::str::contains("INCOMPLETE"))
+        .stderr(predicate::str::contains("locked.txt"))
+        .stderr(predicate::str::contains("repository does not exist").not());
+    drop(guard);
+
+    let state: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("state.json")).expect("state recorded"),
+    )
+    .expect("json");
+    let snapshots = state["applications"]["thornwa"]["snapshots"]
+        .as_array()
+        .expect("snapshots");
+    assert_eq!(snapshots.len(), 1, "the incomplete snapshot is recorded");
+    let incomplete = snapshots[0]["incomplete"]
+        .as_array()
+        .expect("incomplete list");
+    assert!(
+        incomplete[0].as_str().expect("item").contains("locked.txt"),
+        "{incomplete:?}"
+    );
+    // It is the engine's snapshot — the one restic actually made.
+    let listed = fixture.restic(&["--json", "snapshots"]);
+    let engine: Vec<serde_json::Value> = serde_json::from_slice(&listed.stdout).expect("json");
+    assert_eq!(engine.len(), 1);
+    assert_eq!(
+        engine[0]["id"], snapshots[0]["engine_snapshot"]["snapshot_id"],
+        "the recorded snapshot is the engine's"
+    );
+}

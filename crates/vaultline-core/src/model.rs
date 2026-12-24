@@ -413,6 +413,10 @@ pub struct BackupSnapshot {
     pub integrity: IntegrityInfo,
     /// What this snapshot can reconstruct (source and database names).
     pub restore_metadata: RestoreMetadata,
+    /// Source items restic could not read (its exit 3: the snapshot exists
+    /// but lacks them — audit H3). Empty for a complete backup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -644,6 +648,7 @@ mod tests {
             restore_metadata: RestoreMetadata {
                 reconstructs: vec!["uploads".to_string(), "main".to_string()],
             },
+            incomplete: Vec::new(),
         };
         let json = serde_json::to_string(&snapshot).expect("serialize");
         let back: BackupSnapshot = serde_json::from_str(&json).expect("deserialize");

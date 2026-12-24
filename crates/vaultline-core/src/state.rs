@@ -406,6 +406,7 @@ mod tests {
             restore_metadata: RestoreMetadata {
                 reconstructs: vec!["uploads".to_string()],
             },
+            incomplete: Vec::new(),
         }
     }
 

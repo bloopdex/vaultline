@@ -2398,6 +2398,7 @@ mod tests {
             restore_metadata: vaultline_core::model::RestoreMetadata {
                 reconstructs: vec![],
             },
+            incomplete: Vec::new(),
         };
         state.record_snapshot("thornwa", snap("thornwa-111"));
         state.record_snapshot("thornwa", snap("thornwa-222"));
