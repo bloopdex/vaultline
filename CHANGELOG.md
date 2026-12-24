@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (2.0.x maintenance)
+## 2.0.2 — 2026-12-24
 
 A maintenance release on the 2.0.x line: the remaining defects of the
 2.x stability audit (`docs/VAULTLINE-2X-STABILITY-AUDIT.md` §9), each
