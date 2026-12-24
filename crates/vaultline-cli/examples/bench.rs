@@ -115,6 +115,7 @@ fn sample_snapshot(id: &str, timestamp: DateTime<Utc>) -> BackupSnapshot {
         restore_metadata: RestoreMetadata {
             reconstructs: vec!["uploads".to_string()],
         },
+        incomplete: Vec::new(),
     }
 }
 

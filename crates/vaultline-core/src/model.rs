@@ -413,6 +413,10 @@ pub struct BackupSnapshot {
     pub integrity: IntegrityInfo,
     /// What this snapshot can reconstruct (source and database names).
     pub restore_metadata: RestoreMetadata,
+    /// Source items restic could not read (its exit 3: the snapshot exists
+    /// but lacks them — audit H3). Empty for a complete backup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -439,6 +443,12 @@ pub struct DatabaseSnapshotMeta {
     /// The consistency mechanism used, e.g. `pg_dump -Fc`.
     pub mechanism: String,
     pub dump_format: DumpFormat,
+    /// Where the dump sits inside the engine snapshot (the snapshot-path
+    /// form, e.g. `/tmp/.tmpAbC/main.dump`). Restores open exactly this
+    /// path; snapshots recorded before 2.0.1 lack it and fall back to the
+    /// file-name search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,6 +631,7 @@ mod tests {
                 engine: DatabaseType::PostgreSql,
                 mechanism: "pg_dump -Fc".to_string(),
                 dump_format: DumpFormat::Custom,
+                snapshot_path: None,
             }],
             configuration_metadata: ConfigMetadata {
                 note: "env references recorded, no values".to_string(),
@@ -637,6 +648,7 @@ mod tests {
             restore_metadata: RestoreMetadata {
                 reconstructs: vec!["uploads".to_string(), "main".to_string()],
             },
+            incomplete: Vec::new(),
         };
         let json = serde_json::to_string(&snapshot).expect("serialize");
         let back: BackupSnapshot = serde_json::from_str(&json).expect("deserialize");

@@ -255,8 +255,10 @@ pub fn render(kind: TemplateKind, name: &str) -> String {
         TemplateKind::Ftp => FTP,
     };
     let body = format!("{HEADER}{BODY}{template}{TAIL}");
+    // Variable names get `_` for `-`: neither `export` nor systemd's
+    // EnvironmentFile= accepts a hyphenated name.
     body.replace("{name}", name)
-        .replace("{NAME}", &name.to_uppercase())
+        .replace("{NAME}", &name.to_uppercase().replace('-', "_"))
 }
 
 #[cfg(test)]
@@ -403,5 +405,22 @@ mod tests {
                 kind.name()
             );
         }
+    }
+
+    #[test]
+    fn hyphenated_names_give_exportable_variable_names() {
+        let contents = render(TemplateKind::Ftp, "my-app");
+        assert!(
+            contents.contains("password_env: RESTIC_PASSWORD_MY_APP"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains("ftp_password_env: FTP_PASSWORD_MY_APP"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains("name: my-app") || contents.contains("name: \"my-app\""),
+            "{contents}"
+        );
     }
 }

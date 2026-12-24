@@ -759,6 +759,31 @@ pub fn stage_sidecar_capture(
     Ok((staging, target))
 }
 
+/// A files source's exclude patterns, scoped to that source's own paths.
+/// restic applies `--exclude` to the whole run, and one run captures the
+/// files AND the database dumps — so `*.db` (meant for a live SQLite file
+/// in the uploads) silently dropped the `<name>.db` dump too (audit H6).
+/// A relative pattern becomes `<path>/**/<pattern>` for each source path
+/// (restic's `**` also matches zero directories); an absolute pattern is
+/// already anchored and kept as written.
+pub fn scoped_excludes(paths: &[String], patterns: &[String]) -> Vec<String> {
+    let absolute =
+        |p: &str| p.starts_with('/') || p.starts_with('\\') || p.as_bytes().get(1) == Some(&b':');
+    let mut scoped = Vec::new();
+    for pattern in patterns {
+        if absolute(pattern) {
+            scoped.push(pattern.clone());
+            continue;
+        }
+        let relative = pattern.trim_start_matches("**/");
+        for path in paths {
+            let base = path.trim_end_matches(['/', '\\']);
+            scoped.push(format!("{base}/**/{relative}"));
+        }
+    }
+    scoped
+}
+
 pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let app = config::load(&args.config)?;
 
@@ -788,7 +813,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
                 for path in &files.paths {
                     backup_paths.push(PathBuf::from(path));
                 }
-                excludes.extend(files.excludes.clone());
+                excludes.extend(scoped_excludes(&files.paths, &files.excludes));
                 manifest_entries.push(SourceManifestEntry {
                     name: source.name.clone(),
                     kind: "files".to_string(),
@@ -945,6 +970,12 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         }
     }
 
+    // Load the state BEFORE restic writes anything: a state file that is
+    // corrupt or from a newer Vaultline fails here, not after the engine
+    // has made a snapshot nothing would record.
+    let state_path = state_dir.join("state.json");
+    State::load(&state_path)?;
+
     let started = Instant::now();
     restic.init_if_needed(&repo, &password, &extra_envs, &storage_opts)?;
     let path_refs: Vec<&Path> = backup_paths.iter().map(|p| p.as_path()).collect();
@@ -1005,9 +1036,9 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
             verified_at: engine_verified.then_some(now),
         },
         restore_metadata: RestoreMetadata { reconstructs },
+        incomplete: summary.unreadable.clone(),
     };
 
-    let state_path = state_dir.join("state.json");
     let mut state = State::load(&state_path)?;
     state.record_snapshot(&app.name, snapshot.clone());
     state.save(&state_path)?;
@@ -1021,6 +1052,11 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     metrics::emit_u64("backup_files_new", summary.files_new);
     metrics::emit_u64("backup_bytes_processed", summary.total_bytes_processed);
 
+    let verdict = if snapshot.incomplete.is_empty() {
+        "backup complete"
+    } else {
+        "backup INCOMPLETE"
+    };
     if args.json {
         println!(
             "{}",
@@ -1028,13 +1064,27 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         );
     } else {
         println!(
-            "backup complete: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
+            "{verdict}: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
             snapshot.id,
             snapshot.engine_snapshot.snapshot_id,
             highest_level.to_number(),
             summary.files_new,
             summary.total_bytes_processed
         );
+    }
+    if !snapshot.incomplete.is_empty() {
+        metrics::emit_u64("backup_unreadable_items", snapshot.incomplete.len() as u64);
+        // Recorded (it is a real snapshot holding everything else), but
+        // never reported as success: the exit code says so.
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "the backup is INCOMPLETE: snapshot {} was recorded, but {} source item(s) could not be read (first: {}). Fix the access problem and back up again",
+                snapshot.id,
+                snapshot.incomplete.len(),
+                snapshot.incomplete[0]
+            ),
+        ));
     }
     Ok(())
 }
@@ -1076,6 +1126,26 @@ pub fn run_list(args: BackupListArgs) -> Result<()> {
 mod tests {
     use super::*;
     use vaultline_core::model::{StorageKind, StorageTarget};
+
+    #[test]
+    fn excludes_are_scoped_to_their_own_source_paths() {
+        let paths = vec!["/srv/app/uploads/".to_string(), "C:/data".to_string()];
+        let patterns = vec![
+            "*.db".to_string(),
+            "**/*.tmp".to_string(),
+            "/var/cache/x".to_string(),
+        ];
+        assert_eq!(
+            scoped_excludes(&paths, &patterns),
+            vec![
+                "/srv/app/uploads/**/*.db",
+                "C:/data/**/*.db",
+                "/srv/app/uploads/**/*.tmp",
+                "C:/data/**/*.tmp",
+                "/var/cache/x",
+            ]
+        );
+    }
 
     fn app_with(storage: StorageTarget) -> Application {
         Application {

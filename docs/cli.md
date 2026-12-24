@@ -105,7 +105,16 @@ machine payload).
 
 Every declared source, database, and volume executes — the snapshot's
 manifest records each capture path, and the run aborts (never silently
-skips) when a declared source has vanished (ADR-007).
+skips) when a declared source has vanished (ADR-007). A SQLite `path`
+that is missing or not a regular file fails the run before anything is
+captured.
+
+When restic could not read some source files (its exit 3), the
+snapshot it made is still recorded — marked `incomplete` with the
+unreadable items in the state file — but the run prints
+`backup INCOMPLETE`, emits the `backup_unreadable_items` metric, and
+exits 1 naming the first unreadable item. Fix the access problem and
+back up again.
 
 The state directory is `VAULTLINE_STATE_DIR`, else the platform data
 directory (`~/.local/state/vaultline` on Linux). A lockfile refuses
@@ -203,7 +212,14 @@ interpretation.
 `--from-engine` is the raw-recovery path (docs/disaster-recovery.md):
 the WHOLE engine snapshot lands in the target without the state record
 or the procedure — the selector is `latest`, a full engine id, or a
-unique short prefix. The procedure-driven restore needs the state
+unique short prefix. It stages under `<target>/.vaultline/` and promotes
+with the same rule as a procedure restore: an existing file is never
+overwritten (the run fails naming it).
+
+Any restore fails, and promotes nothing, when restic reports a data
+error (an unreadable blob, a corrupt pack). Metadata-only errors —
+timestamps, ownership, attributes the host cannot set, common on
+Windows — are reported as a warning and the restore proceeds. The procedure-driven restore needs the state
 record (back up the state directory).
 
 ### App checks (ADR-006)
@@ -387,8 +403,8 @@ vaultline schedule run [--config <path>] [--json]
 
 The portable due-ness executor (ADR-005) — for hosts without systemd,
 or for exercising the same logic the timers express. A job is due when
-its cron has an occurrence strictly after the job's last run that has
-already arrived ("never ran" is due immediately); the anchors are the
+its cron (evaluated in UTC) has an occurrence strictly after the job's
+last run that has already arrived ("never ran" is due immediately); the anchors are the
 newest snapshot timestamp (backups) and `operations.last_verify_at`
 (verification). Runs the due jobs and explains what ran and why. The
 verification attempt time is recorded before the run — a failing
@@ -422,8 +438,13 @@ derived artifacts): one service+timer pair per declared schedule —
 `vaultline-<app>.timer` runs `backup run` from `application.schedule`,
 `vaultline-<app>-verify.timer` runs `backup verify latest` from
 `verification.schedule` — each with the cron translated to
-`OnCalendar` and `Persistent=true` (a run missed while the host was
-down is caught up). A definition with no schedules generates nothing
+`OnCalendar` (with an explicit `UTC` zone — the same instant
+`schedule run` uses) and `Persistent=true` (a run missed while the host
+was down is caught up). Each service reads its secrets from
+`/etc/vaultline/<app>.env` (`EnvironmentFile=`, root-only `0600`,
+`KEY=value` lines) — a systemd service never sees your shell's
+exports, and the units never contain a secret; the command prints the
+variable names that file must define (docs/vps.md §7). A definition with no schedules generates nothing
 and errors. A schedule the cron engine accepts but OnCalendar cannot
 express is refused with a clear error (validation warns about it up
 front).

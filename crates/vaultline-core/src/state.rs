@@ -2,7 +2,8 @@
 //! SQLite only on evidence, not by default).
 //!
 //! The state file is the durable record of backup snapshots per application.
-//! Writes are atomic (write-to-temp + rename); the lockfile prevents two
+//! Writes are atomic and durable (write a per-process temp file, fsync it,
+//! rename it over the target, fsync the directory); the lockfile prevents two
 //! vaultline processes from mutating the state concurrently (create-new
 //! semantics — a held lock is an explicit, documented error, never a race).
 
@@ -100,6 +101,21 @@ impl Operations {
     }
 }
 
+impl AppState {
+    /// The recorded snapshots no prune has forgotten — the only snapshots
+    /// retention may count. Records stay in the state file after a forget
+    /// (snapshots are immutable history); counting them let a vanished
+    /// snapshot hold a keep slot, so a real one was forgotten instead
+    /// (audit H2).
+    pub fn live_snapshots(&self) -> Vec<BackupSnapshot> {
+        self.snapshots
+            .iter()
+            .filter(|s| !self.operations.is_pruned(&s.id))
+            .cloned()
+            .collect()
+    }
+}
+
 impl State {
     pub fn new() -> Self {
         Self::default()
@@ -139,10 +155,13 @@ impl State {
         Ok(state)
     }
 
-    /// Save atomically: write `state.json.tmp`, then rename over the target.
-    /// `std::fs::rename` replaces an existing destination on both platforms.
+    /// Save atomically and durably: write `state.json.<pid>.tmp` (unique
+    /// per process, so concurrent writers never clobber one temp file),
+    /// fsync it, rename it over the target (`std::fs::rename` replaces an
+    /// existing destination on both platforms), then fsync the directory
+    /// on unix so the rename itself survives a power loss (audit H7).
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let contents = serde_json::to_string_pretty(self).map_err(|e| {
             VaultlineError::with_source(
                 ErrorKind::Internal,
@@ -150,20 +169,43 @@ impl State {
                 e,
             )
         })?;
-        std::fs::write(&tmp, contents).map_err(|e| {
-            VaultlineError::with_source(
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        };
+        if let Err(e) = write() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(VaultlineError::with_source(
                 ErrorKind::Io,
                 format!("cannot write state file {}", tmp.display()),
                 e,
-            )
-        })?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            VaultlineError::with_source(
+            ));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(VaultlineError::with_source(
                 ErrorKind::Io,
                 format!("cannot replace state file {}", path.display()),
                 e,
-            )
-        })
+            ));
+        }
+        // Windows cannot open a directory for fsync; NTFS journals the
+        // rename's metadata itself.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| {
+                    VaultlineError::with_source(
+                        ErrorKind::Io,
+                        format!("cannot sync state directory {}", dir.display()),
+                        e,
+                    )
+                })?;
+        }
+        Ok(())
     }
 
     /// Append a snapshot to an application's record.
@@ -230,6 +272,31 @@ impl StateLock {
                             lock = %path.display(),
                             "reclaiming the stale lock of a dead process"
                         );
+                        // Reclaim under a guard (audit M3): two processes
+                        // that both saw the dead holder must not both
+                        // remove-and-recreate — the second would delete
+                        // the first one's fresh lock. Only the guard
+                        // holder reclaims, and only after re-reading that
+                        // the lock still names a dead holder.
+                        let guard_path = state_dir.join("lock.reclaim");
+                        let Ok(guard) = Self::try_create(&guard_path, None) else {
+                            return Err(VaultlineError::new(
+                                ErrorKind::Operational,
+                                format!(
+                                    "another vaultline process is reclaiming the stale lock {}; retry shortly (if none is running, remove {})",
+                                    path.display(),
+                                    guard_path.display()
+                                ),
+                            ));
+                        };
+                        let (pid_now, started_now) = read_lock(&path);
+                        let still_stale = pid_now == Some(pid)
+                            && started_now == holder_started
+                            && !holder_alive(pid, started_now.as_deref());
+                        if !still_stale {
+                            drop(guard);
+                            return Err(held_error(&path));
+                        }
                         if let Err(remove_err) = std::fs::remove_file(&path) {
                             return Err(VaultlineError::with_source(
                                 ErrorKind::Io,
@@ -240,7 +307,9 @@ impl StateLock {
                                 remove_err,
                             ));
                         }
-                        match Self::try_create(&path, started.as_deref()) {
+                        let created = Self::try_create(&path, started.as_deref());
+                        drop(guard);
+                        match created {
                             Ok(lock) => Ok(lock),
                             Err(again) if again.kind() == std::io::ErrorKind::AlreadyExists => {
                                 Err(held_error(&path))
@@ -370,6 +439,7 @@ mod tests {
                 engine: DatabaseType::PostgreSql,
                 mechanism: "pg_dump -Fc".to_string(),
                 dump_format: DumpFormat::Custom,
+                snapshot_path: None,
             }],
             configuration_metadata: ConfigMetadata {
                 note: "env references recorded, no values".to_string(),
@@ -390,6 +460,7 @@ mod tests {
             restore_metadata: RestoreMetadata {
                 reconstructs: vec!["uploads".to_string()],
             },
+            incomplete: Vec::new(),
         }
     }
 
@@ -414,7 +485,12 @@ mod tests {
         let loaded = State::load(&path).expect("load");
         assert_eq!(loaded.applications["thornwa"].snapshots.len(), 2);
         assert_eq!(loaded.version, STATE_VERSION);
-        assert!(!dir.path().join("state.json.tmp").exists(), "tmp cleaned");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp cleaned: {leftovers:?}");
     }
 
     #[test]
@@ -446,7 +522,8 @@ mod tests {
         // Sabotage the atomic-write path: the tmp file cannot be written
         // (a directory sits at its name). The save must fail — and the
         // previous state must survive byte-for-byte.
-        std::fs::create_dir(dir.path().join("state.json.tmp")).expect("sabotage");
+        let tmp = format!("state.json.{}.tmp", std::process::id());
+        std::fs::create_dir(dir.path().join(tmp)).expect("sabotage");
         assert!(state.save(&path).is_err(), "the save must fail");
 
         let loaded = State::load(&path).expect("the old state survives");
@@ -498,6 +575,55 @@ mod tests {
         let lock = StateLock::acquire_with(dir.path(), &|| None, &|_, _| false).expect("reclaimed");
         assert!(dir.path().join("lock").exists(), "reacquired");
         drop(lock);
+    }
+
+    #[test]
+    fn a_lock_reclaimed_by_another_process_meanwhile_is_never_removed() {
+        // Regression (audit M3): A and B both read dead holder 999999999.
+        // A reclaims first and writes its own lock; B, arriving second,
+        // must re-read under the guard, see A's live lock, and refuse.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_lock_with_pid(dir.path(), 999_999_999);
+        let lock_path = dir.path().join("lock");
+        let first_probe = std::cell::Cell::new(true);
+        let alive = |pid: u32, _: Option<&str>| {
+            if first_probe.replace(false) {
+                // Between B's first read and its reclaim, A took the lock.
+                std::fs::write(&lock_path, "pid 4242\n").expect("A's lock");
+                false
+            } else {
+                pid == 4242
+            }
+        };
+        let err = StateLock::acquire_with(dir.path(), &|| None, &alive).expect_err("refused");
+        assert!(
+            err.to_string().contains("another vaultline process"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&lock_path).expect("lock"),
+            "pid 4242\n",
+            "A's lock must survive"
+        );
+        assert!(!dir.path().join("lock.reclaim").exists(), "guard released");
+    }
+
+    #[test]
+    fn a_concurrent_reclaimer_blocks_a_second_reclaim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_lock_with_pid(dir.path(), 999_999_999);
+        std::fs::write(dir.path().join("lock.reclaim"), "pid 7\n").expect("guard");
+        let err =
+            StateLock::acquire_with(dir.path(), &|| None, &|_, _| false).expect_err("guarded");
+        assert!(
+            err.to_string().contains("reclaiming the stale lock"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("lock")).expect("lock"),
+            "pid 999999999\n",
+            "the stale lock is left to the reclaimer"
+        );
     }
 
     #[test]

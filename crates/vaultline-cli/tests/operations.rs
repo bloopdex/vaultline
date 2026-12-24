@@ -475,7 +475,14 @@ fn timer_generate_writes_unit_files() {
         .arg("--out")
         .arg(&out_dir);
     fixture.envs(&mut cmd);
-    cmd.assert().success();
+    // A distinctive secret in the generating shell must never reach a unit.
+    cmd.env("VAULTLINE_TEST_PASSWORD", "unit-Secret-UNIQUE-7731");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "VAULTLINE_TEST_PASSWORD from /etc/vaultline/thornwa.env",
+        ))
+        .stdout(predicate::str::contains("unit-Secret-UNIQUE-7731").not());
 
     let service =
         std::fs::read_to_string(out_dir.join("vaultline-thornwa.service")).expect("service");
@@ -488,7 +495,16 @@ fn timer_generate_writes_unit_files() {
     assert!(service.contains("ExecStart="), "{service}");
     assert!(service.contains("backup run --config"), "{service}");
     assert!(service.contains("[Service]\nType=oneshot"), "{service}");
-    assert!(timer.contains("OnCalendar=*-*-* 3:0:00"), "{timer}");
+    // Regression (audit H5): secrets come from a root-only env file.
+    assert!(
+        service.contains("\nEnvironmentFile=-/etc/vaultline/thornwa.env\n"),
+        "{service}"
+    );
+    for unit in [&service, &timer, &verify_service, &verify_timer] {
+        assert!(!unit.contains("unit-Secret-UNIQUE-7731"), "{unit}");
+        assert!(!unit.contains("test-password"), "{unit}");
+    }
+    assert!(timer.contains("OnCalendar=*-*-* 3:0:00 UTC"), "{timer}");
     assert!(timer.contains("Persistent=true"), "{timer}");
     assert!(timer.contains("Unit=vaultline-thornwa.service"), "{timer}");
     assert!(timer.contains("WantedBy=timers.target"), "{timer}");
@@ -496,10 +512,9 @@ fn timer_generate_writes_unit_files() {
         verify_service.contains("backup verify latest"),
         "{verify_service}"
     );
-    // "0 3 * * 1" is Sunday in the crate's day-of-week range (1..=7,
-    // Sunday=1) — the translation carries that.
+    // "0 3 * * 1" is Monday (standard cron numbering, 0/7 = Sunday).
     assert!(
-        verify_timer.contains("OnCalendar=Sun *-*-* 3:0:00"),
+        verify_timer.contains("OnCalendar=Mon *-*-* 3:0:00 UTC"),
         "{verify_timer}"
     );
 
@@ -522,6 +537,39 @@ fn timer_generate_writes_unit_files() {
         .failure()
         .code(2)
         .stderr(predicate::str::contains("no schedules declared"));
+
+    // Where systemd exists (the Linux CI job), it must accept what we
+    // generate: the UTC calendar expressions and the unit files.
+    #[cfg(target_os = "linux")]
+    {
+        let analyze = |args: &[&std::ffi::OsStr]| {
+            std::process::Command::new("systemd-analyze")
+                .args(args)
+                .output()
+        };
+        match analyze(&["--version".as_ref()]) {
+            Err(_) => skip("systemd-analyze not available"),
+            Ok(_) => {
+                for expr in ["*-*-* 3:0:00 UTC", "Mon *-*-* 3:0:00 UTC"] {
+                    let out = analyze(&["calendar".as_ref(), expr.as_ref()]).expect("run");
+                    assert!(
+                        out.status.success(),
+                        "systemd rejects {expr}: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                let units: Vec<std::path::PathBuf> = ["service", "timer"]
+                    .iter()
+                    .map(|ext| out_dir.join(format!("vaultline-thornwa.{ext}")))
+                    .collect();
+                let mut args: Vec<&std::ffi::OsStr> = vec!["verify".as_ref()];
+                args.extend(units.iter().map(|p| p.as_os_str()));
+                let out = analyze(&args).expect("run");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "systemd-analyze verify: {stderr}");
+            }
+        }
+    }
 }
 
 /// timer install is a Linux-only command; elsewhere it refuses clearly.
@@ -1290,4 +1338,302 @@ fn a_forget_without_a_record_is_recorded_and_reclaimed() {
         .success()
         .stdout(predicate::str::contains("0 snapshot(s) forgotten, 2 kept"))
         .stdout(predicate::str::contains("restic prune not run"));
+}
+
+impl Fixture {
+    /// The recorded snapshots, oldest first: (vaultline id, engine id).
+    fn recorded(&self) -> Vec<(String, String)> {
+        let state: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(self.state_dir().join("state.json")).expect("state"),
+        )
+        .expect("json");
+        state["applications"]["thornwa"]["snapshots"]
+            .as_array()
+            .expect("snapshots")
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().expect("id").to_string(),
+                    s["engine_snapshot"]["snapshot_id"]
+                        .as_str()
+                        .expect("engine id")
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn engine_ids(&self) -> Vec<String> {
+        let out = self.restic(&["--json", "snapshots"]);
+        let values: Vec<serde_json::Value> =
+            serde_json::from_slice(&out.stdout).expect("snapshots json");
+        values
+            .iter()
+            .map(|v| v["id"].as_str().expect("id").to_string())
+            .collect()
+    }
+}
+
+/// Audit H2 (reproduced 2026-12-24): with `keep_last: 2`, the newest
+/// snapshot forgotten outside Vaultline still held a KEEP slot, so
+/// `--apply` forgot the oldest real one and a single snapshot remained.
+/// A vanished snapshot now holds no slot — in the dry run and the apply
+/// alike — and is recorded as forgotten.
+#[test]
+fn an_out_of_band_forget_never_costs_a_kept_snapshot() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..3 {
+        fixture.backup();
+    }
+    let recorded = fixture.recorded();
+    let (newest_id, newest_engine) = recorded.last().expect("three recorded").clone();
+    let forget = fixture.restic(&["forget", &newest_engine]);
+    assert!(
+        forget.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forget.stderr)
+    );
+
+    let dry = fixture.prune(&["--json"]).success();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&dry.get_output().stdout).expect("json plan");
+    assert_eq!(payload["kept"], 2, "{payload}");
+    assert_eq!(payload["to_forget"], 0, "{payload}");
+    assert_eq!(payload["missing"][0], newest_id.as_str(), "{payload}");
+    fixture
+        .prune(&[])
+        .success()
+        .stdout(predicate::str::contains(format!("GONE\t{newest_id}")))
+        .stdout(predicate::str::contains(format!("KEEP\t{newest_id}")).not());
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+    assert_eq!(
+        fixture.engine_snapshot_count(),
+        2,
+        "keep_last 2 keeps both real snapshots"
+    );
+    let prunes = fixture.prunes();
+    assert_eq!(prunes[0]["forgotten"][0], newest_id.as_str());
+}
+
+/// A policy change must not resurrect snapshots an earlier prune forgot:
+/// they neither reappear in the plan (no stale KEEP/FORGET lines) nor hold
+/// a slot that a real snapshot needs.
+#[test]
+fn already_forgotten_snapshots_never_reenter_the_plan() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..3 {
+        fixture.backup();
+    }
+    let forgotten_id = fixture.recorded()[0].0.clone();
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+
+    // keep_last 2 → 3, then one more backup: the plan holds exactly the
+    // three snapshots that exist, and keeps all of them.
+    let config = std::fs::read_to_string(&fixture.config).expect("config");
+    std::fs::write(
+        &fixture.config,
+        config.replace("keep_last: 2", "keep_last: 3"),
+    )
+    .expect("policy change");
+    fixture.backup();
+
+    fixture
+        .prune(&[])
+        .success()
+        .stdout(predicate::str::contains(&forgotten_id).not())
+        .stdout(predicate::str::contains("policy keeps 3 of 3"));
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("0 snapshot(s) forgotten, 3 kept"));
+    assert_eq!(fixture.engine_snapshot_count(), 3);
+}
+
+/// An engine snapshot Vaultline never recorded (another tool, a partial
+/// run before 2.0.1) is never forgotten and never counted.
+#[test]
+fn unrecorded_engine_snapshots_are_never_forgotten() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup(); // creates the repository
+    let outside = fixture._dir.path().join("outside.txt");
+    std::fs::write(&outside, "not vaultline's").expect("file");
+    let made = fixture.restic(&["backup", outside.to_str().expect("utf8")]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let foreign: Vec<String> = fixture
+        .engine_ids()
+        .into_iter()
+        .filter(|id| !fixture.recorded().iter().any(|(_, e)| e == id))
+        .collect();
+    assert_eq!(foreign.len(), 1, "fixture: one unrecorded snapshot");
+    for _ in 0..2 {
+        fixture.backup();
+    }
+
+    fixture
+        .prune(&["--apply"])
+        .success()
+        .stdout(predicate::str::contains("1 snapshot(s) forgotten, 2 kept"));
+    let left = fixture.engine_ids();
+    assert!(
+        left.contains(&foreign[0]),
+        "the unrecorded snapshot survives"
+    );
+    assert_eq!(left.len(), 3, "two kept + the unrecorded one: {left:?}");
+}
+
+/// Stage-2 regression (audit C1): no command prints the repository
+/// password — neither the correct one nor a wrong one — on any failure
+/// path restic can produce: a wrong password, a locked repository, a
+/// corrupted repository. Both log formats; stdout, stderr, and every file
+/// vaultline writes into its state directory.
+#[test]
+fn no_failure_path_ever_prints_a_password() {
+    if op_cmd().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    const CORRECT: &str = "correct-Secret-UNIQUE-3317";
+    const WRONG: &str = "wrong-Secret-UNIQUE-8842";
+    let fixture = Fixture::new();
+    let target = fixture._dir.path().join("restore-target");
+    let run = |password: &str, args: &[&std::ffi::OsStr], format: &str| {
+        let mut cmd = vaultline();
+        fixture.envs(&mut cmd);
+        cmd.env("VAULTLINE_TEST_PASSWORD", password)
+            .env("VAULTLINE_LOG_FORMAT", format)
+            .args(args)
+            .arg("--config")
+            .arg(&fixture.config);
+        cmd.output().expect("vaultline runs")
+    };
+    let commands: Vec<Vec<&std::ffi::OsStr>> = vec![
+        vec!["backup".as_ref(), "run".as_ref()],
+        vec!["backup".as_ref(), "prune".as_ref(), "--apply".as_ref()],
+        vec!["backup".as_ref(), "verify".as_ref(), "latest".as_ref()],
+        vec!["backup".as_ref(), "unlock".as_ref()],
+        vec![
+            "restore".as_ref(),
+            "latest".as_ref(),
+            "--target".as_ref(),
+            target.as_os_str(),
+        ],
+        vec!["status".as_ref()],
+    ];
+    let assert_clean = |scenario: &str, password: &str| {
+        for format in ["json", "pretty"] {
+            for args in &commands {
+                let out = run(password, args, format);
+                for (stream, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+                    let text = String::from_utf8_lossy(bytes);
+                    for secret in [CORRECT, WRONG] {
+                        assert!(
+                            !text.contains(secret),
+                            "{scenario}/{format}: {args:?} printed a password on {stream}:\n{text}"
+                        );
+                    }
+                }
+            }
+        }
+    };
+
+    // A real repository and snapshot under the distinctive password.
+    let out = run(CORRECT, &["backup".as_ref(), "run".as_ref()], "json");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_clean("wrong password", WRONG);
+
+    // Locked: a live restic holds a lock (prune needs it exclusively; the
+    // C1 leak printed the CORRECT password on exactly this contention).
+    let mut holder = Command::new(restic_bin().expect("gated"))
+        .arg("-r")
+        .arg(&fixture.repo)
+        .args(["backup", "--stdin", "--stdin-filename", "held"])
+        .env("RESTIC_PASSWORD", CORRECT)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("restic holder");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    // (Counted on disk: lock_count() speaks the fixture's own password.)
+    let locks = fixture.repo.join("locks");
+    while std::fs::read_dir(&locks).map_or(0, |d| d.count()) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the holder never locked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let locked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_clean("locked", CORRECT)
+    }));
+    let _ = holder.kill();
+    let _ = holder.wait();
+    if let Err(panic) = locked {
+        std::panic::resume_unwind(panic);
+    }
+
+    // Corrupted: restic cannot even read the repository config.
+    let config_file = fixture.repo.join("config");
+    let mut perms = std::fs::metadata(&config_file)
+        .expect("repo config")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&config_file, perms).expect("writable");
+    std::fs::write(&config_file, b"not a restic config").expect("corrupt");
+    assert_clean("corrupted repository", CORRECT);
+
+    // Nothing vaultline persisted holds either password.
+    for entry in walk(&fixture.state_dir()) {
+        let bytes = std::fs::read(&entry).expect("read state file");
+        let text = String::from_utf8_lossy(&bytes);
+        for secret in [CORRECT, WRONG] {
+            assert!(
+                !text.contains(secret),
+                "{} holds a password",
+                entry.display()
+            );
+        }
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
 }

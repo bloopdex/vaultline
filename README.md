@@ -162,6 +162,14 @@ and the pre-0.8.0 capture-path fallback — are recorded in
 
 ## Install
 
+> **Release status — read before installing.** The latest release,
+> v2.0.0, prints the repository password when the repository is locked
+> or the password is wrong, and it predates FTP/FTPS storage,
+> `backup unlock` and the 2.0.1 reliability fixes this README describes
+> ([CHANGELOG](CHANGELOG.md), [security advisory](docs/security-advisory-2.0.1.md)).
+> Until 2.0.1 is published, build from source (`cargo build --release`)
+> to get them. Every earlier release has the same password disclosure.
+
 Prebuilt binaries ship with every release at
 https://github.com/bloopdex/vaultline/releases (checksum-verified
 installers, `docs/release/RELEASE-CHECKLIST.md` documents the pipeline):

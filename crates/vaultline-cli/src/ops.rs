@@ -383,7 +383,13 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
         .iter()
         .map(|p| p.forgotten.len())
         .sum::<usize>();
-    let retention = plan(recorded, &app.retention);
+    // Only the snapshots no prune forgot count toward the policy (H2).
+    let live = state
+        .applications
+        .get(&app.name)
+        .map(|s| s.live_snapshots())
+        .unwrap_or_default();
+    let retention = plan(&live, &app.retention);
     let retention_kept = retention.iter().filter(|d| d.is_kept()).count();
     let retention_forgettable = retention.len() - retention_kept;
     let next_backup = next_label(app.schedule.as_deref(), last_backup, now);

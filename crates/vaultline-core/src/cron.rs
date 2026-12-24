@@ -20,6 +20,17 @@
 //! second (`0 `) before validation, which is exactly standard 5-field
 //! semantics. The crate's `?` (Quartz "unspecified") on day fields maps to
 //! `*` for OnCalendar translation.
+//!
+//! Day-of-week follows STANDARD cron numbering (0 or 7 = Sunday, 1 =
+//! Monday … 6 = Saturday). The crate numbers weekdays Quartz-style
+//! (1 = Sunday), so the field is expanded to explicit weekday names before
+//! either evaluator sees it ([`expand_dow`]). Until 2.0.1 numbers were
+//! passed through and `1-5` ran Sunday to Thursday.
+//!
+//! Time zone: every schedule is evaluated in UTC — `schedule run` compares
+//! against `Utc::now()`, and the generated `OnCalendar=` carries an explicit
+//! `UTC` suffix so systemd fires at the same instant whatever the host's
+//! local zone is.
 
 use chrono::{DateTime, Utc};
 use cron::Schedule;
@@ -51,8 +62,12 @@ pub fn parse_schedule(expression: &str) -> Result<Schedule, String> {
             "schedule \"{expression}\" restricts both day-of-month and day-of-week — evaluation semantics differ between cron implementations (the engine ANDs them; systemd timers OR them), so the same definition could fire at different times. Restrict one day field and leave the other \"*\""
         ));
     }
-    Schedule::from_str(&format!("0 {expression}"))
-        .map_err(|e| format!("invalid schedule \"{expression}\": {e}"))
+    let dow = dow_names(parts[4]).map_err(|e| format!("invalid schedule \"{expression}\": {e}"))?;
+    let normalized = format!(
+        "0 {} {} {} {} {dow}",
+        parts[0], parts[1], parts[2], parts[3]
+    );
+    Schedule::from_str(&normalized).map_err(|e| format!("invalid schedule \"{expression}\": {e}"))
 }
 
 /// The first occurrence strictly after `after`; `None` when the schedule
@@ -86,7 +101,7 @@ pub fn to_on_calendar(expression: &str) -> Result<String, String> {
     let hour = translate_number_field(fields[1], 0, 23, false)?;
     let dom = translate_number_field(fields[2], 1, 31, true)?;
     let month = translate_month_field(fields[3])?;
-    let dow = translate_dow_field(fields[4])?;
+    let dow = dow_names(fields[4])?;
 
     // The date part carries month in every shape: a month constraint is
     // never dropped. (The both-restricted shape cannot reach this point —
@@ -97,7 +112,9 @@ pub fn to_on_calendar(expression: &str) -> Result<String, String> {
         (m, "*") => format!("*-{month}-{m}"),
         (m, d) => format!("{d} *-{month}-{m}"),
     };
-    Ok(format!("{date} {hour}:{minute}:00"))
+    // Explicit zone: `schedule run` evaluates in UTC, and an unsuffixed
+    // OnCalendar would follow the host's local zone instead.
+    Ok(format!("{date} {hour}:{minute}:00 UTC"))
 }
 
 /// Translate one numeric cron field (minute/hour/day-of-month): numbers,
@@ -254,80 +271,86 @@ fn month_token(text: &str, token: &str) -> Result<String, String> {
 
 const DOW_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// Translate the day-of-week field: numbers 1-7 (Sunday=1 — the crate's
-/// range, recorded 2026-09-07: classic cron's 0=Sunday is rejected) or
-/// three-letter names.
-fn translate_dow_field(field: &str) -> Result<String, String> {
-    let tokens: Vec<&str> = field.split(',').collect();
-    let mut out: Vec<String> = Vec::new();
-    for token in tokens {
-        if token == "?" {
-            out.push("*".to_string());
-            continue;
+/// Expand a STANDARD cron day-of-week field into the weekdays it selects
+/// (0 = Sunday … 6 = Saturday). Standard numbering: 0-7 with both 0 and 7
+/// Sunday, 1 Monday — so `1-5` is Monday to Friday. Names (`mon`, `Fri`),
+/// lists, `a-b` ranges and `/step` over `*` or a range are accepted.
+/// `None` means unrestricted (`*`, `?`, or every day listed).
+///
+/// Why expand (audit M1/M3): the `cron` crate numbers weekdays Quartz-style
+/// (1 = Sunday), so passing numbers through made `1-5` run Sunday to
+/// Thursday, and a weekday step became `Mon..Fri/2` for systemd. Both
+/// evaluators now receive the same explicit weekday names.
+pub fn expand_dow(field: &str) -> Result<Option<Vec<usize>>, String> {
+    if field == "*" || field == "?" {
+        return Ok(None);
+    }
+    let day = |text: &str| -> Result<usize, String> {
+        if let Ok(n) = text.parse::<usize>() {
+            return if n <= 7 {
+                Ok(n)
+            } else {
+                Err(format!(
+                    "day-of-week \"{field}\": {n} is out of range 0-7 (0 and 7 are Sunday)"
+                ))
+            };
         }
-        if token.contains('?') {
-            return Err(format!(
-                "cannot translate \"{token}\" to OnCalendar: \"?\" must stand alone"
-            ));
-        }
+        DOW_NAMES
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(text))
+            .ok_or_else(|| format!("day-of-week \"{field}\": unknown weekday \"{text}\""))
+    };
+    let mut days = [false; 7];
+    for token in field.split(',') {
         let (base, step) = match token.split_once('/') {
-            Some((base, step)) => (base, Some(step)),
-            None => (token, None),
-        };
-        let rendered = if base == "*" {
-            "*".to_string()
-        } else if let Some((start, end)) = base.split_once('-') {
-            format!("{}..{}", dow_token(start, token)?, dow_token(end, token)?)
-        } else {
-            dow_token(base, token)?
-        };
-        match step {
-            None => out.push(rendered),
-            Some(step) => {
-                if base != "*" && !base.contains('-') {
-                    return Err(format!(
-                        "cannot translate \"{token}\" to OnCalendar: steps apply to * or a range, not a single value"
-                    ));
-                }
-                let step: u32 = step
+            Some((base, step)) => {
+                let step: usize = step
                     .parse()
-                    .map_err(|_| format!("cannot translate \"{token}\" to OnCalendar: bad step"))?;
-                if step == 0 || step > 7 {
-                    return Err(format!(
-                        "cannot translate \"{token}\" to OnCalendar: step out of range"
-                    ));
-                }
-                out.push(format!("{rendered}/{step}"));
+                    .ok()
+                    .filter(|s| (1..=7).contains(s))
+                    .ok_or_else(|| format!("day-of-week \"{field}\": bad step in \"{token}\""))?;
+                (base, step)
             }
+            None => (token, 1),
+        };
+        let (from, to) = if base == "*" {
+            (0, 6)
+        } else if let Some((a, b)) = base.split_once('-') {
+            let (a, b) = (day(a)?, day(b)?);
+            if a > b {
+                return Err(format!(
+                    "day-of-week \"{field}\": range \"{base}\" runs backwards"
+                ));
+            }
+            (a, b)
+        } else {
+            if step != 1 {
+                return Err(format!(
+                    "day-of-week \"{field}\": a step applies to * or a range, not a single day"
+                ));
+            }
+            let d = day(base)?;
+            (d, d)
+        };
+        for d in (from..=to).step_by(step) {
+            days[d % 7] = true; // 7 is Sunday too
         }
     }
-    Ok(out.join(","))
+    let selected: Vec<usize> = (0..7).filter(|&d| days[d]).collect();
+    Ok((selected.len() < 7).then_some(selected))
 }
 
-fn dow_token(text: &str, token: &str) -> Result<String, String> {
-    if let Ok(n) = text.parse::<u32>() {
-        return match n {
-            1 => Ok("Sun".to_string()),
-            2 => Ok("Mon".to_string()),
-            3 => Ok("Tue".to_string()),
-            4 => Ok("Wed".to_string()),
-            5 => Ok("Thu".to_string()),
-            6 => Ok("Fri".to_string()),
-            7 => Ok("Sat".to_string()),
-            _ => Err(format!(
-                "cannot translate \"{token}\" to OnCalendar: weekday out of range 1..7"
-            )),
-        };
-    }
-    let lower = text.to_ascii_lowercase();
-    for name in DOW_NAMES {
-        if name.to_ascii_lowercase() == lower {
-            return Ok(name.to_string());
-        }
-    }
-    Err(format!(
-        "cannot translate \"{token}\" to OnCalendar: unknown weekday name"
-    ))
+/// The day-of-week field rendered as explicit weekday names (`*` when
+/// unrestricted) — the one form both evaluators read the same way.
+fn dow_names(field: &str) -> Result<String, String> {
+    Ok(match expand_dow(field)? {
+        None => "*".to_string(),
+        Some(days) => days
+            .iter()
+            .map(|&d| DOW_NAMES[d])
+            .collect::<Vec<_>>()
+            .join(","),
+    })
 }
 
 #[cfg(test)]
@@ -395,37 +418,42 @@ mod tests {
         let dom = parse_schedule("0 9 13 * *").expect("parse");
         assert!(includes(&dom, at("2026-09-13T09:00:00Z")), "the 13th");
         assert!(!includes(&dom, at("2026-09-12T09:00:00Z")), "not the 13th");
-        // dow-restricted: fires on Fridays (the crate's range is 1..=7
-        // with Sunday=1, so Friday is 6).
-        let dow = parse_schedule("0 9 * * 6").expect("parse");
+        // dow-restricted, standard numbering: 5 is Friday.
+        let dow = parse_schedule("0 9 * * 5").expect("parse");
         assert!(includes(&dow, at("2026-09-11T09:00:00Z")), "Friday 11th");
         assert!(!includes(&dow, at("2026-09-12T09:00:00Z")), "Saturday 12th");
     }
 
     #[test]
     fn on_calendar_translations() {
-        assert_eq!(to_on_calendar("0 3 * * *").expect("t"), "*-*-* 3:0:00");
-        assert_eq!(to_on_calendar("15 2 * * *").expect("t"), "*-*-* 2:15:00");
+        assert_eq!(to_on_calendar("0 3 * * *").expect("t"), "*-*-* 3:0:00 UTC");
         assert_eq!(
-            to_on_calendar("0 9 * * 2-6").expect("t"),
-            "Mon..Fri *-*-* 9:0:00"
+            to_on_calendar("15 2 * * *").expect("t"),
+            "*-*-* 2:15:00 UTC"
+        );
+        assert_eq!(
+            to_on_calendar("0 9 * * 1-5").expect("t"),
+            "Mon,Tue,Wed,Thu,Fri *-*-* 9:0:00 UTC"
         );
         assert_eq!(
             to_on_calendar("0 0 1,15 * *").expect("t"),
-            "*-*-01,15 0:0:00"
+            "*-*-01,15 0:0:00 UTC"
         );
-        assert_eq!(to_on_calendar("0 9 13 * *").expect("t"), "*-*-13 9:0:00");
+        assert_eq!(
+            to_on_calendar("0 9 13 * *").expect("t"),
+            "*-*-13 9:0:00 UTC"
+        );
         assert_eq!(
             to_on_calendar("*/15 * * * *").expect("t"),
-            "*-*-* *:*/15:00"
+            "*-*-* *:*/15:00 UTC"
         );
         assert_eq!(
             to_on_calendar("30 2 * 12 sun").expect("t"),
-            "Sun *-12-* 2:30:00"
+            "Sun *-12-* 2:30:00 UTC"
         );
         assert_eq!(
             to_on_calendar("0 0 * jan-jun *").expect("t"),
-            "*-Jan..Jun-* 0:0:00"
+            "*-Jan..Jun-* 0:0:00 UTC"
         );
     }
 
@@ -438,18 +466,68 @@ mod tests {
 
     #[test]
     fn on_calendar_range_steps_translate() {
+        // A weekday step expands to the days it selects (systemd's
+        // `Mon..Fri/2` is not a valid weekday spec).
         assert_eq!(
-            to_on_calendar("0 3 * * 2-6/2").expect("t"),
-            "Mon..Fri/2 *-*-* 3:0:00"
+            to_on_calendar("0 3 * * 1-5/2").expect("t"),
+            "Mon,Wed,Fri *-*-* 3:0:00 UTC"
         );
     }
 
     #[test]
-    fn sunday_mapping_and_zero_rejection() {
-        assert_eq!(to_on_calendar("0 3 * * 7").expect("t"), "Sat *-*-* 3:0:00");
-        assert_eq!(to_on_calendar("0 3 * * 1").expect("t"), "Sun *-*-* 3:0:00");
-        // Classic cron's 0=Sunday is rejected by the crate (its range is
-        // 1..=7) — the error must name the expression, not crash.
-        assert!(parse_schedule("0 3 * * 0").is_err());
+    fn weekdays_use_standard_cron_numbering() {
+        // Regression (audit M1): `1-5` ran Sunday to Thursday.
+        let weekdays = parse_schedule("0 9 * * 1-5").expect("parse");
+        // 2026-09-06 is a Sunday; 07..11 Monday..Friday; 12 Saturday.
+        assert!(!includes(&weekdays, at("2026-09-06T09:00:00Z")), "Sunday");
+        for day in 7..=11 {
+            let t = at(&format!("2026-09-{day:02}T09:00:00Z"));
+            assert!(includes(&weekdays, t), "weekday {day}");
+        }
+        assert!(!includes(&weekdays, at("2026-09-12T09:00:00Z")), "Saturday");
+        // 0 and 7 are both Sunday; 6 is Saturday.
+        for sunday in ["0", "7", "sun", "SUN"] {
+            let s = parse_schedule(&format!("0 3 * * {sunday}")).expect(sunday);
+            assert!(includes(&s, at("2026-09-06T03:00:00Z")), "{sunday}");
+            assert!(!includes(&s, at("2026-09-07T03:00:00Z")), "{sunday}");
+            assert_eq!(
+                to_on_calendar(&format!("0 3 * * {sunday}")).expect("t"),
+                "Sun *-*-* 3:0:00 UTC"
+            );
+        }
+        assert_eq!(
+            to_on_calendar("0 3 * * 6").expect("t"),
+            "Sat *-*-* 3:0:00 UTC"
+        );
+        // A range ending on 7 wraps to Sunday; every day listed is `*`.
+        assert_eq!(
+            to_on_calendar("0 3 * * 5-7").expect("t"),
+            "Sun,Fri,Sat *-*-* 3:0:00 UTC"
+        );
+        assert_eq!(
+            to_on_calendar("0 3 * * 0-6").expect("t"),
+            "*-*-* 3:0:00 UTC"
+        );
+        assert_eq!(
+            to_on_calendar("0 3 * * */2").expect("t"),
+            "Sun,Tue,Thu,Sat *-*-* 3:0:00 UTC"
+        );
+        // Out of range, backwards, and step-over-a-single-day are errors.
+        assert!(parse_schedule("0 3 * * 8").is_err());
+        assert!(parse_schedule("0 3 * * 5-1").is_err());
+        assert!(parse_schedule("0 3 * * 5/2").is_err());
+        assert!(parse_schedule("0 3 * * funday").is_err());
+    }
+
+    #[test]
+    fn evaluation_is_utc_on_both_sides_of_midnight() {
+        // 23:30 on Friday UTC is still Friday, whatever the host zone.
+        let friday_late = parse_schedule("30 23 * * 5").expect("parse");
+        assert!(includes(&friday_late, at("2026-09-11T23:30:00Z")));
+        // 23:30 Friday at UTC-2 is 01:30 Saturday UTC — not a match.
+        assert!(!includes(&friday_late, at("2026-09-11T23:30:00-02:00")));
+        let next = next_after(&friday_late, at("2026-09-11T23:30:00Z")).expect("next");
+        assert_eq!(next, at("2026-09-18T23:30:00Z"));
+        assert!(to_on_calendar("30 23 * * 5").expect("t").ends_with(" UTC"));
     }
 }

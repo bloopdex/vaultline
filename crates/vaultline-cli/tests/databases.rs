@@ -1170,3 +1170,103 @@ fn docker_volume_restores_through_the_reverse_sidecar() {
         .args(["volume", "rm", &volume])
         .output();
 }
+
+fn sqlite_block(path: &Path) -> String {
+    format!(
+        r#"
+  databases:
+    - name: appdb
+      kind: sqlite
+      path: "{}"
+      consistency:
+        logical:
+          format: sql
+"#,
+        path.display().to_string().replace('\\', "/")
+    )
+}
+
+fn backup_run(fixture: &Fixture) -> assert_cmd::assert::Assert {
+    vaultline()
+        .args(["backup", "run", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+}
+
+/// Audit H4 (reproduced 2026-12-24): sqlite3 creates a missing database
+/// on open, so a wrong path backed up an EMPTY database, reported "backup
+/// complete", and left a 0-byte file at the live path. A path that does
+/// not exist — or is not a file — now fails the backup and creates nothing.
+#[test]
+fn a_missing_or_non_file_sqlite_path_fails_and_creates_nothing() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    for shape in ["missing", "directory"] {
+        let fixture = Fixture::new();
+        let db_path = fixture._dir.path().join("data").join("app.sqlite");
+        if shape == "directory" {
+            std::fs::create_dir_all(&db_path).expect("a directory where the db should be");
+        }
+        append_database(&fixture.config, &sqlite_block(&db_path));
+
+        backup_run(&fixture)
+            .failure()
+            .stderr(predicate::str::contains("nothing was backed up"))
+            .stdout(predicate::str::contains("backup complete").not());
+        match shape {
+            "missing" => assert!(!db_path.exists(), "no file may appear at the live path"),
+            _ => assert!(db_path.is_dir(), "the directory is left untouched"),
+        }
+        assert!(
+            !fixture.state_dir().join("state.json").exists(),
+            "{shape}: no snapshot may be recorded"
+        );
+    }
+}
+
+/// Audit H6: a files source's `*.db` exclude (meant for a live SQLite
+/// file among the uploads) also excluded the `<name>.db` dump, while the
+/// snapshot still recorded the database. Excludes are scoped to their own
+/// source's paths now: the live file stays out, the dump goes in.
+#[test]
+fn a_files_exclude_never_drops_a_database_dump() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    let uploads = fixture._dir.path().join("uploads");
+    std::fs::write(uploads.join("scratch.db"), "an excluded live file").expect("file");
+    let db_path = fixture._dir.path().join("app.sqlite");
+    let create = sqlite3(&[
+        db_path.to_str().expect("utf8"),
+        "CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);",
+    ]);
+    assert!(create.status.success(), "sqlite3 create failed");
+    let config = std::fs::read_to_string(&fixture.config).expect("config");
+    let config = config.replacen(
+        "\n  storage:",
+        "\n        excludes: [\"*.db\"]\n  storage:",
+        1,
+    );
+    std::fs::write(&fixture.config, config + &sqlite_block(&db_path)).expect("config");
+
+    backup_run(&fixture)
+        .success()
+        .stdout(predicate::str::contains("backup complete"));
+    let listing = restic(&fixture.repo, &["ls", "latest"]);
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        listing.contains("appdb.db"),
+        "the dump is in the snapshot:\n{listing}"
+    );
+    assert!(
+        !listing.contains("scratch.db"),
+        "the excluded upload stays out:\n{listing}"
+    );
+    assert!(listing.contains("hello.txt"), "{listing}");
+}

@@ -29,8 +29,8 @@ use tracing::{info, warn};
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
 use vaultline_core::model::{
-    Application, BackupSnapshot, DatabaseConnection, DatabaseType, RestoreStep, SourceKind,
-    SourceManifest,
+    Application, BackupSnapshot, Database, DatabaseConnection, DatabaseType, RestoreStep,
+    SourceKind,
 };
 use vaultline_core::state::State;
 
@@ -206,7 +206,7 @@ pub fn snapshot_path_of(host_path: &str) -> String {
 /// (safe by default — promotion never silently overwrites).
 pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
     let mut copied = 0u64;
-    if !src.exists() {
+    let Ok(top) = std::fs::symlink_metadata(src) else {
         return Err(VaultlineError::new(
             ErrorKind::Operational,
             format!(
@@ -214,8 +214,19 @@ pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
                 src.display()
             ),
         ));
+    };
+    if top.file_type().is_symlink() {
+        // Following it would promote whatever the link points at on THIS
+        // host — live files, not snapshot content.
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "the snapshot stores the source path {} as a symlink; refusing to follow it during promotion",
+                src.display()
+            ),
+        ));
     }
-    if src.is_file() {
+    if top.is_file() {
         let to = dst.join(src.file_name().ok_or_else(|| {
             VaultlineError::new(
                 ErrorKind::Operational,
@@ -253,14 +264,9 @@ pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
             VaultlineError::with_source(ErrorKind::Io, format!("cannot stat {}", from.display()), e)
         })?;
         if metadata.file_type().is_symlink() {
-            if to.exists() {
-                return Err(VaultlineError::new(
-                    ErrorKind::Operational,
-                    format!(
-                        "refusing to overwrite existing file {} during promotion (remove it or choose another target)",
-                        to.display()
-                    ),
-                ));
+            // symlink_metadata, not exists(): a dangling link is occupied too.
+            if std::fs::symlink_metadata(&to).is_ok() {
+                return Err(refuse_overwrite(&to));
             }
             let link_target = std::fs::read_link(&from).map_err(|e| {
                 VaultlineError::with_source(
@@ -289,22 +295,7 @@ pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
         if metadata.is_dir() {
             copied += copy_tree_into(&from, &to)?;
         } else {
-            if to.exists() {
-                return Err(VaultlineError::new(
-                    ErrorKind::Operational,
-                    format!(
-                        "refusing to overwrite existing file {} during promotion (remove it or choose another target)",
-                        to.display()
-                    ),
-                ));
-            }
-            std::fs::copy(&from, &to).map_err(|e| {
-                VaultlineError::with_source(
-                    ErrorKind::Io,
-                    format!("cannot copy {} to {}", from.display(), to.display()),
-                    e,
-                )
-            })?;
+            copy_file_new(&from, &to)?;
             copied += 1;
         }
     }
@@ -589,29 +580,59 @@ fn run_engine_recovery(app: &Application, args: &RestoreArgs) -> Result<()> {
         target = %args.target.display(),
         "raw engine recovery"
     );
-    let output = restic.run(
-        &["restore", &engine_id, "--target"],
-        &[args.target.display().to_string()],
+    // Stage, then promote with the never-overwrite rule: restic itself
+    // overwrites existing files by default (≥ 0.17), and the target may
+    // be a live root such as /srv.
+    let stage_root = args
+        .target
+        .join(".vaultline")
+        .join(format!("raw-{engine_id}"));
+    std::fs::create_dir_all(&stage_root).map_err(|e| {
+        VaultlineError::with_source(
+            ErrorKind::Io,
+            format!(
+                "cannot create the recovery staging directory {}",
+                stage_root.display()
+            ),
+            e,
+        )
+    })?;
+    let staging = TempDir::new_in(&stage_root).map_err(|e| {
+        VaultlineError::with_source(
+            ErrorKind::Io,
+            "cannot create the recovery staging directory",
+            e,
+        )
+    })?;
+    restic_restore(
+        &restic,
+        &engine_id,
         &repo,
         &password,
         &extra_envs,
         &storage_opts,
+        staging.path(),
     )?;
-    if !output.status.success() {
-        // The recorded Windows timestamp quirk: the files may still be
-        // restored — the operator's inspection is the verification.
-        warn!(
-            "restic restore reported: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .rev()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
-    }
+    let promoted = copy_tree_into(staging.path(), &args.target);
+    // The staging area never stays behind (success or not): remove it and
+    // the then-empty `.vaultline` parents (remove_dir refuses non-empty).
+    // restic restores read-only files, which TempDir's drop cannot delete
+    // on Windows.
+    let _ = remove_tree_robust(staging.path());
+    drop(staging);
+    let _ = std::fs::remove_dir(&stage_root);
+    let _ = std::fs::remove_dir(args.target.join(".vaultline"));
+    let copied = promoted.map_err(|e| {
+        VaultlineError::new(
+            e.kind,
+            format!(
+                "{} — raw recovery stopped part-way: the files promoted before the error are in place and nothing was overwritten; move the conflicting files aside or recover into an empty --target",
+                e.message
+            ),
+        )
+    })?;
     println!(
-        "raw recovery complete: engine snapshot {engine_id} → {} (the restore PROCEDURE was not run — it needs the state record; see docs/disaster-recovery.md)",
+        "raw recovery complete: engine snapshot {engine_id} → {} ({copied} entries; the restore PROCEDURE was not run — it needs the state record; see docs/disaster-recovery.md)",
         args.target.display()
     );
     Ok(())
@@ -694,7 +715,9 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
     let restored_root = _data_temp.path().to_path_buf();
 
     // restic restore (the whole snapshot; promotion below is selective)
-    let restore_output = restic_restore(
+    // A data error aborts here, before promotion: nothing partial is
+    // promoted into the destinations.
+    restic_restore(
         &restic,
         &snapshot.engine_snapshot.snapshot_id,
         &repo,
@@ -703,22 +726,9 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         &storage_opts,
         &restored_root,
     )?;
-    if !restore_output.status.success() {
-        // Windows timestamp quirk (recorded in the test suite): the files
-        // may still be restored. The promotion step validates existence.
-        warn!(
-            "restic restore reported: {}",
-            String::from_utf8_lossy(&restore_output.stderr)
-                .lines()
-                .rev()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
-    }
 
     let (restored_files, restored_databases, restored_volumes) =
-        execute_steps(&app, &restored_root, None, &snapshot.source_manifest, &path_map)
+        execute_steps(&app, &restored_root, None, snapshot, &path_map)
             .map_err(|e| {
             // The partial-restore guidance (ADR-007): promotion may have
             // stopped part-way. The never-overwrite contract means a
@@ -947,9 +957,10 @@ fn execute_steps(
     app: &Application,
     restored_root: &Path,
     rehearsal_root: Option<&Path>,
-    manifest: &SourceManifest,
+    snapshot: &BackupSnapshot,
     path_map: &[(String, String)],
 ) -> Result<(u64, RestoredDatabases, u64)> {
+    let manifest = &snapshot.source_manifest;
     let remap_path = |target: &str| -> String {
         match rehearsal_root {
             None => apply_path_map(target, path_map),
@@ -1013,7 +1024,7 @@ fn execute_steps(
                     (DatabaseType::Sqlite, Some(path)) => Some(remap_path(path)),
                     (_, other) => other.map(String::from),
                 };
-                restore_database(app, database, target.as_deref(), restored_root)?;
+                restore_database(app, snapshot, database, target.as_deref(), restored_root)?;
                 let sqlite_target = if db.kind == DatabaseType::Sqlite {
                     target.clone().map(PathBuf::from)
                 } else {
@@ -1252,7 +1263,7 @@ fn run_rehearsal(
         app,
         &restored_root,
         Some(&run_dir),
-        &snapshot.source_manifest,
+        snapshot,
         &rehearsal_path_map,
     )?;
 
@@ -1268,6 +1279,8 @@ fn run_rehearsal(
 }
 
 /// The engine restore: full snapshot into an empty target directory.
+/// Fails unless every file's content was restored (see
+/// [`restore_outcome`]).
 fn restic_restore(
     restic: &Restic,
     engine_snapshot_id: &str,
@@ -1276,15 +1289,101 @@ fn restic_restore(
     extra_envs: &[(String, String)],
     opts: &[String],
     target: &Path,
-) -> Result<std::process::Output> {
-    restic.run(
+) -> Result<()> {
+    let output = restic.run(
         &["restore", engine_snapshot_id, "--target"],
         &[target.display().to_string()],
         repo,
         password,
         extra_envs,
         opts,
-    )
+    )?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match restore_outcome(&stderr) {
+        RestoreOutcome::MetadataOnly(count) => {
+            // restic restores content first, metadata after; on Windows
+            // the staging root's timestamp is always refused (Access is
+            // denied), so a clean restore still exits 1 there.
+            warn!(
+                errors = count,
+                "restic could not restore some file metadata (timestamps, attributes, ownership); the content was restored"
+            );
+            Ok(())
+        }
+        RestoreOutcome::DataErrors(errors) => Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "restic restore failed: {} file(s) or blob(s) could not be restored (first: {}). Nothing restored from this snapshot can be trusted — check the repository with `restic check --read-data`",
+                errors.len(),
+                errors[0]
+            ),
+        )),
+        // No per-item errors: a whole-run failure (password, lock, missing
+        // snapshot) — the engine's classification names it.
+        RestoreOutcome::RunFailed => {
+            match output.status.code() {
+                Some(code) => Err(crate::engine::classify_failure(code, &output.stderr)
+                    .into_error(&output.stderr)),
+                None => Err(VaultlineError::new(
+                    ErrorKind::Operational,
+                    "restic was terminated by a signal",
+                )),
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum RestoreOutcome {
+    /// Every reported error was file metadata, never content.
+    MetadataOnly(usize),
+    /// At least one item's content was not restored (the messages).
+    DataErrors(Vec<String>),
+    /// restic failed without per-item errors.
+    RunFailed,
+}
+
+/// Classify a failed `restic restore` from its stderr. restic reports each
+/// item as `ignoring error for <item>: <message>` (continuation lines
+/// belong to the item above). Only messages known to concern metadata are
+/// tolerated; any other message — a blob that fails to decrypt, a missing
+/// pack, a write error — means content was lost.
+fn restore_outcome(stderr: &str) -> RestoreOutcome {
+    const METADATA: [&str; 8] = [
+        "failed to restore timestamp",
+        "error restoring creation time",
+        "error restoring file attributes",
+        "error restoring security descriptor",
+        "error restoring extended attributes",
+        "lchown",
+        "chown",
+        "failed to restore extended attribute",
+    ];
+    let mut metadata = 0usize;
+    let mut data: Vec<String> = Vec::new();
+    for line in stderr.lines() {
+        let Some(rest) = line.trim().strip_prefix("ignoring error for ") else {
+            continue;
+        };
+        // Match the message, never the item's path (a file may be called
+        // "chown-notes.txt"); an entry without a message counts as data.
+        let message = rest.split_once(": ").map(|(_, m)| m.to_ascii_lowercase());
+        if message.is_some_and(|m| METADATA.iter().any(|known| m.contains(known))) {
+            metadata += 1;
+        } else {
+            data.push(rest.trim().to_string());
+        }
+    }
+    if !data.is_empty() {
+        RestoreOutcome::DataErrors(data)
+    } else if metadata > 0 {
+        RestoreOutcome::MetadataOnly(metadata)
+    } else {
+        RestoreOutcome::RunFailed
+    }
 }
 
 fn trim_root(path: &str) -> String {
@@ -1314,6 +1413,7 @@ fn file_source_paths(app: &Application, source: &str) -> Result<Vec<String>> {
 
 fn restore_database(
     app: &Application,
+    snapshot: &BackupSnapshot,
     database: &str,
     target_database: Option<&str>,
     restored_root: &Path,
@@ -1328,20 +1428,7 @@ fn restore_database(
                 format!("no database named \"{database}\" in the definition"),
             )
         })?;
-    // Locate the dump inside the restored tree by its file name.
-    let dump_name = match db.kind {
-        DatabaseType::PostgreSql => format!("{database}.dump"),
-        DatabaseType::MySql | DatabaseType::MariaDb => format!("{database}.sql"),
-        DatabaseType::Sqlite => format!("{database}.db"),
-    };
-    let dump = find_file(restored_root, &dump_name).ok_or_else(|| {
-        VaultlineError::new(
-            ErrorKind::Operational,
-            format!(
-                "the snapshot does not contain the dump \"{dump_name}\" — was the database captured when it was taken?"
-            ),
-        )
-    })?;
+    let dump = locate_dump(snapshot, db, restored_root)?;
 
     match db.kind {
         DatabaseType::Sqlite => {
@@ -1372,10 +1459,7 @@ fn restore_database(
                 )
             })?;
             let parsed = crate::database::parse_conninfo(&conninfo)?;
-            let mut sanitized = parsed.sanitized();
-            if let Some(target) = target_database {
-                sanitized = replace_dbname(&sanitized, target);
-            }
+            let sanitized = with_dbname(&parsed, target_database).sanitized();
             let pg_restore = locate_tool("VAULTLINE_PGRESTORE", "pg_restore")?;
             let mut command = Command::new(&pg_restore);
             command.arg("--dbname").arg(&sanitized);
@@ -1507,39 +1591,71 @@ fn restore_database(
     Ok(())
 }
 
-fn replace_dbname(conninfo: &str, target: &str) -> String {
-    // The sanitized form is either scheme://user@host:port/db or
-    // key=value pairs; swap the db component.
-    if conninfo.contains("://") {
-        match conninfo.rsplit_once('/') {
-            Some((prefix, _)) => format!("{prefix}/{target}"),
-            None => format!("{conninfo}/{target}"),
-        }
-    } else {
-        conninfo
-            .split_whitespace()
-            .map(|pair| {
-                if pair.starts_with("dbname=") {
-                    format!("dbname={target}")
-                } else {
-                    pair.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+/// The connection retargeted at the restore's target database (the
+/// declared one when none is given); every other parameter is kept.
+fn with_dbname(
+    conn: &crate::database::ConnInfo,
+    target: Option<&str>,
+) -> crate::database::ConnInfo {
+    let mut conn = conn.clone();
+    if let Some(target) = target {
+        conn.dbname = Some(target.to_string());
     }
+    conn
+}
+
+fn refuse_overwrite(path: &Path) -> VaultlineError {
+    VaultlineError::new(
+        ErrorKind::Operational,
+        format!(
+            "refusing to overwrite existing file {} during promotion (remove it or choose another target)",
+            path.display()
+        ),
+    )
+}
+
+/// Copy one file's content to a path that must not exist yet. The
+/// exclusive create refuses an existing entry of any kind — a dangling
+/// symlink included — in one step (no exists-then-copy gap) and never
+/// writes through a link. The setuid, setgid and sticky bits are dropped:
+/// a root restore must not mint privileged binaries from snapshot content.
+fn copy_file_new(src: &Path, dst: &Path) -> Result<()> {
+    let io = |what: &str, e: std::io::Error| {
+        VaultlineError::with_source(
+            ErrorKind::Io,
+            format!("cannot copy {} to {}: {what}", src.display(), dst.display()),
+            e,
+        )
+    };
+    let mut reader = std::fs::File::open(src).map_err(|e| io("open the source", e))?;
+    let mut writer = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(refuse_overwrite(dst));
+        }
+        Err(e) => return Err(io("create the destination", e)),
+    };
+    std::io::copy(&mut reader, &mut writer).map_err(|e| io("write", e))?;
+    #[allow(unused_mut)]
+    let mut permissions = reader
+        .metadata()
+        .map_err(|e| io("read the source mode", e))?
+        .permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions = std::fs::Permissions::from_mode(permissions.mode() & 0o777);
+    }
+    writer
+        .set_permissions(permissions)
+        .map_err(|e| io("set the mode", e))
 }
 
 fn copy_without_overwrite(src: &Path, dst: &Path) -> Result<()> {
-    if dst.exists() {
-        return Err(VaultlineError::new(
-            ErrorKind::Operational,
-            format!(
-                "refusing to overwrite existing file {} during promotion",
-                dst.display()
-            ),
-        ));
-    }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             VaultlineError::with_source(
@@ -1549,21 +1665,54 @@ fn copy_without_overwrite(src: &Path, dst: &Path) -> Result<()> {
             )
         })?;
     }
-    std::fs::copy(src, dst).map_err(|e| {
-        VaultlineError::with_source(
-            ErrorKind::Io,
-            format!("cannot copy the restored database to {}", dst.display()),
-            e,
-        )
-    })?;
-    Ok(())
+    copy_file_new(src, dst)
 }
 
+/// The restored dump of `db`: at the snapshot path recorded at backup time
+/// (a user file with the same name elsewhere in the snapshot can never
+/// stand in for it), or — for snapshots recorded before that path was — by
+/// its file name.
+fn locate_dump(snapshot: &BackupSnapshot, db: &Database, restored_root: &Path) -> Result<PathBuf> {
+    let dump_name = match db.kind {
+        DatabaseType::PostgreSql => format!("{}.dump", db.name),
+        DatabaseType::MySql | DatabaseType::MariaDb => format!("{}.sql", db.name),
+        DatabaseType::Sqlite => format!("{}.db", db.name),
+    };
+    let recorded = snapshot
+        .database_metadata
+        .iter()
+        .find(|m| m.name == db.name)
+        .and_then(|m| m.snapshot_path.as_deref());
+    let found = match recorded {
+        Some(path) => {
+            let at = restored_root.join(trim_root(path));
+            std::fs::symlink_metadata(&at)
+                .is_ok_and(|m| m.is_file())
+                .then_some(at)
+        }
+        None => find_file(restored_root, &dump_name),
+    };
+    found.ok_or_else(|| {
+        VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "the snapshot does not contain the dump \"{dump_name}\" — was the database captured when it was taken?"
+            ),
+        )
+    })
+}
+
+/// Find a restored file by name. Never follows symlinks: a link inside a
+/// snapshot can neither loop the search nor lead it out of the restore.
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     for entry in std::fs::read_dir(dir).ok()? {
         let entry = entry.ok()?;
         let path = entry.path();
-        if path.is_dir() {
+        let file_type = entry.file_type().ok()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
             if let Some(found) = find_file(&path, name) {
                 return Some(found);
             }
@@ -1691,7 +1840,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
         let scratch = tempfile::tempdir().map_err(|e| {
             VaultlineError::with_source(ErrorKind::Io, "cannot create the L4 scratch directory", e)
         })?;
-        let output = restic_restore(
+        restic_restore(
             &restic,
             &snapshot.engine_snapshot.snapshot_id,
             &repo,
@@ -1700,11 +1849,6 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             &storage_opts,
             scratch.path(),
         )?;
-        if !output.status.success() {
-            warn!(
-                "restic restore reported non-zero (Windows timestamp quirk recorded); content comparison proceeds"
-            );
-        }
         let mut matched = 0usize;
         let mut mismatches: Vec<String> = Vec::new();
         let mut missing_live: Vec<String> = Vec::new();
@@ -1763,7 +1907,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                             e,
                         )
                     })?;
-                    let output = restic_restore(
+                    restic_restore(
                         &restic,
                         &snapshot.engine_snapshot.snapshot_id,
                         &repo,
@@ -1772,14 +1916,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                         &storage_opts,
                         scratch.path(),
                     )?;
-                    let _ = output;
-                    let dump_name = format!("{}.db", db.name);
-                    let dump = find_file(scratch.path(), &dump_name).ok_or_else(|| {
-                        VaultlineError::new(
-                            ErrorKind::Operational,
-                            format!("the snapshot does not contain \"{dump_name}\""),
-                        )
-                    })?;
+                    let dump = locate_dump(&snapshot, db, scratch.path())?;
                     let sqlite3 = locate_tool("VAULTLINE_SQLITE3", "sqlite3")?;
                     let check = Command::new(&sqlite3)
                         .arg(&dump)
@@ -2073,6 +2210,115 @@ mod tests {
         );
     }
 
+    /// restic 0.20's real stderr (paths shortened): the Windows staging
+    /// root's timestamp is metadata; a blob that fails to decrypt is lost
+    /// content and must fail the restore (audit H1).
+    #[test]
+    fn restore_outcome_tolerates_only_metadata_errors() {
+        let metadata_only = "ignoring error for \\C\\Users: failed to restore timestamp of \"C:\\\\stage\\\\C\\\\Users\": Access is denied.\nFatal: There were 1 errors\n";
+        assert_eq!(
+            restore_outcome(metadata_only),
+            RestoreOutcome::MetadataOnly(1)
+        );
+
+        let corrupt = "ignoring error for \\C\\data\\big.bin: decrypting blob <data/4ff01abd> from pack 8a02 failed: ciphertext verification failed\n\
+            ignoring error for \\C\\data\\big.bin: error restoring creation time for: C:\\stage\\C\\data\\big.bin: The system cannot find the file specified.\n\
+            error restoring file attributes for: C:\\stage\\C\\data\\big.bin: The system cannot find the file specified.\n\
+            ignoring error for \\C\\Users: failed to restore timestamp of \"C:\\\\stage\": Access is denied.\n\
+            Fatal: There were 3 errors\n";
+        match restore_outcome(corrupt) {
+            RestoreOutcome::DataErrors(errors) => {
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert!(errors[0].contains("decrypting blob"), "{errors:?}");
+            }
+            other => panic!("a decrypt failure is a data error, got {other:?}"),
+        }
+
+        // Unix ownership errors (a non-root restore) are metadata too.
+        assert_eq!(
+            restore_outcome(
+                "ignoring error for /srv/a: lchown /t/srv/a: operation not permitted\n"
+            ),
+            RestoreOutcome::MetadataOnly(1)
+        );
+        // The path never decides: a file named like a metadata error whose
+        // content failed is still a data error.
+        assert!(matches!(
+            restore_outcome("ignoring error for /srv/chown-notes.txt: pack 1234 not found\n"),
+            RestoreOutcome::DataErrors(_)
+        ));
+        // No per-item errors at all: the run itself failed.
+        assert_eq!(
+            restore_outcome("Fatal: wrong password or no key found\n"),
+            RestoreOutcome::RunFailed
+        );
+    }
+
+    /// Audit H7: a dangling symlink at the destination must not be written
+    /// through (exists() is false for it, so the old check let fs::copy
+    /// follow it out of the target).
+    #[cfg(unix)]
+    #[test]
+    fn promotion_never_writes_through_a_dangling_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&src).expect("src");
+        std::fs::create_dir_all(&dst).expect("dst");
+        std::fs::write(src.join("job"), "planted").expect("file");
+        let outside = dir.path().join("outside-the-target");
+        std::os::unix::fs::symlink(&outside, dst.join("job")).expect("dangling link");
+
+        let err = copy_tree_into(&src, &dst).expect_err("occupied by a link");
+        assert!(err.to_string().contains("refusing to overwrite"), "{err}");
+        assert!(!outside.exists(), "the link target must never be created");
+    }
+
+    /// Audit H7: setuid/setgid/sticky bits never survive promotion.
+    #[cfg(unix)]
+    #[test]
+    fn promotion_drops_setuid_setgid_and_sticky_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&src).expect("src");
+        let file = src.join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").expect("file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o7755)).expect("chmod");
+        assert_eq!(
+            std::fs::metadata(&file).expect("stat").permissions().mode() & 0o7000,
+            0o7000,
+            "fixture: the special bits are set on the source"
+        );
+
+        copy_tree_into(&src, &dst).expect("copy");
+        let mode = std::fs::metadata(dst.join("tool"))
+            .expect("stat")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7000, 0, "special bits dropped: {mode:o}");
+        assert_eq!(mode & 0o777, 0o755, "ordinary bits kept: {mode:o}");
+    }
+
+    /// A source path the snapshot stores as a symlink is refused, never
+    /// followed into the restore host's own files.
+    #[cfg(unix)]
+    #[test]
+    fn promotion_refuses_a_symlinked_source_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("live");
+        std::fs::create_dir_all(&live).expect("live");
+        std::fs::write(live.join("host-secret"), "x").expect("file");
+        let src = dir.path().join("uploads");
+        std::os::unix::fs::symlink(&live, &src).expect("link");
+
+        let dst = dir.path().join("dst");
+        let err = copy_tree_into(&src, &dst).expect_err("symlinked root");
+        assert!(err.to_string().contains("as a symlink"), "{err}");
+        assert!(!dst.join("host-secret").exists());
+    }
+
     #[test]
     fn copy_tree_into_copies_nested_content() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2089,15 +2335,24 @@ mod tests {
     }
 
     #[test]
-    fn replace_dbname_swaps_both_forms() {
+    fn retargeting_swaps_the_dbname_in_both_forms_and_keeps_the_rest() {
+        use crate::database::parse_conninfo;
+        let swap =
+            |c: &str| with_dbname(&parse_conninfo(c).expect("parse"), Some("new")).sanitized();
         assert_eq!(
-            replace_dbname("postgresql://user@host:5432/old", "new"),
+            swap("postgresql://user:pw@host:5432/old"),
             "postgresql://user@host:5432/new"
         );
         assert_eq!(
-            replace_dbname("host=h port=1 dbname=old user=u", "new"),
-            "host=h port=1 dbname=new user=u"
+            swap("postgresql://user@host/old?sslmode=require"),
+            "postgresql://user@host/new?sslmode=require"
         );
+        assert_eq!(
+            swap("host=h port=1 dbname=old user=u application_name='a b'"),
+            "host=h port=1 user=u dbname=new application_name='a b'"
+        );
+        let keep = with_dbname(&parse_conninfo("host=h dbname=old").expect("parse"), None);
+        assert_eq!(keep.sanitized(), "host=h dbname=old");
     }
 
     #[test]
@@ -2139,6 +2394,7 @@ mod tests {
             restore_metadata: vaultline_core::model::RestoreMetadata {
                 reconstructs: vec![],
             },
+            incomplete: Vec::new(),
         };
         state.record_snapshot("thornwa", snap("thornwa-111"));
         state.record_snapshot("thornwa", snap("thornwa-222"));

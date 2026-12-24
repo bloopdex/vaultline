@@ -112,3 +112,26 @@ generation refuses it with a clear error, and validation warns.
   rejection and the forget/prune choreography.
 - If a second executor target appears (e.g. cronie drop-ins), the
   OnCalendar translation table moves to per-target translators.
+
+## Amendment (2.0.1): standard weekdays, explicit UTC
+
+The 2.x stability audit (M1, M2) found two places where "one semantics"
+did not hold:
+
+- **Day-of-week numbering.** The wrapper passed weekday numbers to the
+  crate, which reads them Quartz-style (1 = Sunday), so `1-5` ran Sunday
+  to Thursday — surprising to anyone who knows cron, and undocumented
+  for users. The wrapper now expands the field itself with standard cron
+  numbering (0 and 7 = Sunday, 1 = Monday … 6 = Saturday; names, lists,
+  ranges, steps over `*` or a range) into explicit weekday names, and
+  both the crate and the OnCalendar translation receive those names. A
+  weekday step now translates to the days it selects (`1-5/2` →
+  `Mon,Wed,Fri`) instead of the invalid `Mon..Fri/2`. This is a
+  deliberate behavior change for configurations that used numeric
+  weekdays; the release notes call it out.
+- **Time zone.** `schedule run` evaluates in UTC, but `OnCalendar=` had
+  no zone, so systemd used the host's local time. Generated timers now
+  carry an explicit `UTC` suffix (checked with `systemd-analyze
+  calendar` in the Linux CI). UTC was kept rather than local time: it is what
+  `schedule run` and the snapshot timestamps already use, and it is
+  unaffected by DST transitions.

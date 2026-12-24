@@ -35,7 +35,8 @@ application:
     files:
       - name: uploads            # unique among all sources
         paths: ["/srv/thornwa/uploads"]
-        excludes: ["**/*.tmp"]
+        excludes: ["**/*.tmp"]       # relative patterns apply under
+                                     # THIS source's paths only
         # quiesce: { command: sync, args: [] }   # optional, shell-free argv
     git:
       - name: code
@@ -241,7 +242,14 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
   day-of-week). Rejected: a different field count, invalid syntax, and
   both day fields restricted at once — the evaluation semantics differ
   between cron implementations (the engine ANDs them; systemd timers OR
-  them), so the same definition could fire at different times (ADR-005)
+  them), so the same definition could fire at different times (ADR-005).
+  Day-of-week uses standard cron numbering: `0` and `7` are Sunday, `1`
+  is Monday … `6` is Saturday (names `sun`–`sat` work too), so `1-5` is
+  Monday to Friday. Before 2.0.1 numbers were read Quartz-style
+  (`1` = Sunday) — re-check numeric weekdays written for an older
+  version. **Every schedule is in UTC**: `schedule run` evaluates in
+  UTC and the generated timers carry `OnCalendar=… UTC`, whatever the
+  host's local zone
 - app checks: unique names, non-empty `command` (args are argv)
 - L6 requires `application.rehearsal.target` (non-empty)
 - restore: every step's referenced source/database/volume must exist in

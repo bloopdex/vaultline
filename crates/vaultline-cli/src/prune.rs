@@ -1,14 +1,21 @@
 //! `vaultline backup prune` — retention enforcement with per-snapshot
 //! explanations (the design philosophy: retention decisions state their
 //! reason). Safe by default: without `--apply` nothing changes — the plan
-//! prints, every decision with its reasons. With `--apply`, the recorded
-//! snapshots the plan forgets are forgotten from the engine
-//! (cross-checked against the engine's listing first — never blind),
-//! the forget is recorded in the state file, and `restic prune` reclaims
-//! the space. `restic prune` runs only when there is something to reclaim:
-//! snapshots forgotten now, or an earlier reclamation that did not finish
-//! (recorded as pending, ADR-012). It is a full repository scan under an
-//! exclusive lock, so it is never run for nothing.
+//! prints, every decision with its reasons. With `--apply`, the snapshots
+//! the plan forgets are forgotten from the engine, the forget is recorded
+//! in the state file, and `restic prune` reclaims the space. `restic
+//! prune` runs only when there is something to reclaim: snapshots
+//! forgotten now, or an earlier reclamation that did not finish (recorded
+//! as pending, ADR-012). It is a full repository scan under an exclusive
+//! lock, so it is never run for nothing.
+//!
+//! Retention counts only the snapshots that still exist (audit H2): the
+//! recorded snapshots no earlier prune forgot, cross-checked against the
+//! engine's listing — in the dry run too, so both modes decide alike. A
+//! recorded snapshot the engine no longer holds (a `restic forget` outside
+//! Vaultline, a lost repository file) is reported as GONE and holds no
+//! retention slot; `--apply` records it as forgotten. Engine snapshots
+//! Vaultline never recorded are never forgotten and never counted.
 
 use std::path::PathBuf;
 
@@ -17,6 +24,7 @@ use tracing::{info, warn};
 
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
+use vaultline_core::model::BackupSnapshot;
 use vaultline_core::retention::{RetentionAction, plan};
 use vaultline_core::state::{PruneRecord, State};
 
@@ -34,7 +42,8 @@ pub struct BackupPruneArgs {
     /// Apply the plan: forget the snapshots the policy does not keep and
     /// reclaim their space with `restic prune` (also retried when an
     /// earlier reclamation did not finish). Without this flag nothing
-    /// changes.
+    /// changes — the dry run reads the repository's snapshot list without
+    /// locking it.
     #[arg(long)]
     pub apply: bool,
 
@@ -49,24 +58,46 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let _lock = state_lock(&state_dir)?;
     let state_path = state_dir.join("state.json");
     let state = State::load(&state_path)?;
-    let snapshots = state
+    let app_state = state
         .applications
         .get(&app.name)
-        .map(|s| s.snapshots.as_slice())
-        .unwrap_or(&[]);
-    let operations = state.applications.get(&app.name).map(|s| &s.operations);
+        .cloned()
+        .unwrap_or_default();
+    let live = app_state.live_snapshots();
+    let pending = app_state.operations.reclaim_pending();
 
-    if snapshots.is_empty() {
+    if live.is_empty() && !pending {
         println!("no snapshots recorded for {} — nothing to prune", app.name);
         return Ok(());
     }
 
-    let decisions = plan(snapshots, &app.retention);
+    // Reconcile with the engine (read-only, no lock): a recorded snapshot
+    // the engine no longer holds must not count toward the policy.
+    let restic = Restic::locate()?;
+    let password = resolve_password(&app)?;
+    let repo = repo_url(&app)?;
+    let extra_envs = storage_envs(&app)?;
+    let storage_opts = restic_storage_opts(&app)?;
+    let engine_snapshots =
+        restic.list_snapshots_no_lock(&repo, &password, &extra_envs, &storage_opts)?;
+    let engine_has = |full_id: &str| {
+        engine_snapshots.iter().any(|line| {
+            line.get("id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|listed| listed == full_id || full_id.starts_with(listed))
+        })
+    };
+    let (present, missing): (Vec<BackupSnapshot>, Vec<BackupSnapshot>) = live
+        .into_iter()
+        .partition(|s| engine_has(&s.engine_snapshot.snapshot_id));
+
+    let decisions = plan(&present, &app.retention);
     let forget_count = decisions
         .iter()
         .filter(|d| d.action == RetentionAction::Forget)
         .count();
     let kept_count = decisions.len() - forget_count;
+    let missing_ids: Vec<&str> = missing.iter().map(|s| s.id.as_str()).collect();
 
     if args.json {
         println!(
@@ -75,11 +106,19 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
                 "plan": decisions,
                 "kept": kept_count,
                 "to_forget": forget_count,
+                "missing": missing_ids,
                 "applied": args.apply,
             }))
             .expect("decisions serialize")
         );
     } else {
+        for snapshot in &missing {
+            println!(
+                "GONE\t{}\t{}\tthe engine no longer holds this snapshot (forgotten outside Vaultline, or lost); it holds no retention slot",
+                snapshot.id,
+                snapshot.timestamp.to_rfc3339(),
+            );
+        }
         for decision in &decisions {
             let verb = if decision.is_kept() { "KEEP" } else { "FORGET" };
             println!(
@@ -90,57 +129,56 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
             );
         }
         println!(
-            "policy keeps {kept_count} of {} recorded snapshot(s)",
+            "policy keeps {kept_count} of {} snapshot(s) the repository holds",
             decisions.len()
         );
     }
+    // stdout is the machine channel in --json mode — notes go to stderr.
+    let say = |text: &str| {
+        if args.json {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    };
 
     metrics::emit_u64("prune_runs", 1);
     metrics::emit_u64("prune_snapshots_kept", kept_count as u64);
     metrics::emit_u64("prune_snapshots_forgotten", forget_count as u64);
 
     if !args.apply {
-        // stdout is the machine channel in --json mode — the dry-run note
-        // goes to stderr there, never into the payload.
         let mut note = format!(
             "dry run — nothing changed. Re-run with --apply to forget {forget_count} snapshot(s) and reclaim repository space."
         );
-        if operations.is_some_and(|o| o.reclaim_pending()) {
+        if !missing.is_empty() {
+            note.push_str(&format!(
+                " {} recorded snapshot(s) the engine no longer holds will be recorded as forgotten.",
+                missing.len()
+            ));
+        }
+        if pending {
             note.push_str(
                 " An earlier applied prune did not finish reclaiming space; --apply retries it.",
             );
         }
-        if args.json {
-            eprintln!("{note}");
-        } else {
-            println!("{note}");
-        }
+        say(&note);
         return Ok(());
     }
 
-    // Apply: cross-check the engine first — forget only ids the engine
-    // still holds (an id already gone is noted, not sent to `forget`).
-    let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let storage_opts = restic_storage_opts(&app)?;
-    let engine_snapshots = restic.list_snapshots(&repo, &password, &extra_envs, &storage_opts)?;
-    let engine_has = |full_id: &str| {
-        engine_snapshots.iter().any(|line| {
-            line.get("id")
-                .and_then(|v| v.as_str())
-                .is_some_and(|listed| listed == full_id || full_id.starts_with(listed))
-        })
-    };
-
-    let mut forgotten: Vec<String> = Vec::new();
+    for snapshot in &missing {
+        warn!(
+            snapshot = snapshot.id,
+            engine_id = snapshot.engine_snapshot.snapshot_id,
+            "the engine no longer holds this snapshot; recording it as forgotten"
+        );
+    }
+    let mut forgotten: Vec<String> = missing.iter().map(|s| s.id.clone()).collect();
     let mut engine_ids: Vec<String> = Vec::new();
     for decision in &decisions {
         if decision.action != RetentionAction::Forget {
             continue;
         }
-        let snapshot = snapshots
+        let snapshot = present
             .iter()
             .find(|s| s.id == decision.snapshot_id)
             .ok_or_else(|| {
@@ -149,26 +187,13 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
                     "a retention decision references a snapshot that is not recorded — this is a bug",
                 )
             })?;
-        let engine_id = &snapshot.engine_snapshot.snapshot_id;
-        if engine_has(engine_id) {
-            engine_ids.push(engine_id.clone());
-            forgotten.push(decision.snapshot_id.clone());
-        } else if !operations.is_some_and(|o| o.is_pruned(&snapshot.id)) {
-            // Gone from the engine but never recorded as forgotten: a run
-            // killed between `restic forget` and its record, or a manual
-            // forget. Record it now; its space may still need reclaiming.
-            warn!(
-                snapshot = snapshot.id,
-                engine_id, "the engine no longer holds this snapshot; recording it as forgotten"
-            );
-            forgotten.push(decision.snapshot_id.clone());
-        }
+        engine_ids.push(snapshot.engine_snapshot.snapshot_id.clone());
+        forgotten.push(decision.snapshot_id.clone());
     }
 
     // Space left behind by an earlier applied prune whose `restic prune`
     // did not complete (killed, network, lock): retried now, even when
     // nothing new is forgotten — otherwise it would never be reclaimed.
-    let pending = operations.is_some_and(|o| o.reclaim_pending());
     let reclaim = !forgotten.is_empty() || pending;
 
     if !engine_ids.is_empty() {
@@ -222,7 +247,9 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     state.save(&state_path)?;
 
     if !reclaim {
-        println!("prune applied: {summary}; nothing to reclaim (restic prune not run)");
+        say(&format!(
+            "prune applied: {summary}; nothing to reclaim (restic prune not run)"
+        ));
         return Ok(());
     }
     if let Err(e) = restic.prune(&repo, &password, &extra_envs, &storage_opts) {
@@ -246,6 +273,8 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     } else {
         ""
     };
-    println!("prune applied: {summary}; repository space reclaimed{earlier}");
+    say(&format!(
+        "prune applied: {summary}; repository space reclaimed{earlier}"
+    ));
     Ok(())
 }

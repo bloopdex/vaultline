@@ -33,3 +33,6 @@ The documentation tree, organized by concern.
   metrics
 - [limitations.md](limitations.md) — what is missing, why, what happens
   instead, and what would remove each limitation
+- [VAULTLINE-2X-STABILITY-AUDIT.md](VAULTLINE-2X-STABILITY-AUDIT.md) — the
+  2026-12-24 release-readiness audit of 2.x: validation evidence, confirmed
+  defects, and the FAIL decision that gates 3.0 work

@@ -93,6 +93,67 @@ fn escape_unit(value: &str) -> String {
     value.replace('%', "%%")
 }
 
+/// Where a unit's secrets live: a root-only `KEY=value` file systemd reads
+/// at start (audit H5 — services never inherit a login shell's
+/// environment, so an `export` before `timer install` reached no run).
+/// Values never go into the unit files themselves.
+fn env_file(app: &vaultline_core::model::Application) -> String {
+    format!("/etc/vaultline/{}.env", app.name)
+}
+
+/// The environment-variable NAMES a scheduled run reads secrets from
+/// (repository password, storage and database credentials) — names only.
+fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<String> {
+    use vaultline_core::model::{DatabaseConnection, StorageKind};
+    let mut names = vec![app.storage.password_env.clone()];
+    match &app.storage.kind {
+        StorageKind::S3Compatible {
+            access_key_env,
+            secret_key_env,
+            ..
+        } => names.extend([access_key_env.clone(), secret_key_env.clone()]),
+        StorageKind::Ftp {
+            ftp_password_env, ..
+        } => names.push(ftp_password_env.clone()),
+        StorageKind::Local { .. } | StorageKind::Sftp { .. } => {}
+    }
+    for db in &app.databases {
+        if let DatabaseConnection::UrlEnv(name) = &db.connection {
+            names.push(name.clone());
+        }
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    unique
+}
+
+/// The hint printed after writing units: which variables the env file must
+/// define (names, never values).
+fn env_hint(app: &vaultline_core::model::Application) -> String {
+    let names = secret_env_names(app);
+    let mut hint = format!(
+        "secrets: the services read {} from {} — create it as root with `KEY=value` lines and `chmod 600` (the unit files never contain secrets)",
+        names.join(", "),
+        env_file(app)
+    );
+    let hyphenated: Vec<&str> = names
+        .iter()
+        .filter(|n| n.contains('-'))
+        .map(String::as_str)
+        .collect();
+    if !hyphenated.is_empty() {
+        hint.push_str(&format!(
+            "\nwarning: systemd ignores variable names containing '-' ({}); rename them in the configuration (e.g. '-' → '_')",
+            hyphenated.join(", ")
+        ));
+    }
+    hint
+}
+
 /// Build the unit pair for one job: (service contents, timer contents,
 /// timer unit name). `None` for both when the schedule is absent.
 fn build_units(
@@ -127,8 +188,10 @@ fn build_units(
 
     let unit = format!("vaultline-{}{suffix}", app.name);
     let service = format!(
-        "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\nExecStart={binary} {command_args} --config {config_path}\n",
+        "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\n# Secrets ({names}) come from this root-only file (chmod 600),\n# never from the unit itself. '-': a missing file is reported by vaultline.\nEnvironmentFile=-{env_file}\nExecStart={binary} {command_args} --config {config_path}\n",
         name = app.name,
+        names = escape_unit(&secret_env_names(app).join(", ")),
+        env_file = escape_unit(&env_file(app)),
     );
     let timer = format!(
         "[Unit]\nDescription={description} timer for {name}\n\n[Timer]\nOnCalendar={on_calendar}\nPersistent=true\nUnit={unit}.service\n\n[Install]\nWantedBy=timers.target\n",
@@ -167,6 +230,7 @@ fn run_generate(args: TimerGenerateArgs) -> Result<()> {
             "no schedules declared: set application.schedule or application.verification.schedule — nothing to schedule",
         ));
     }
+    println!("{}", env_hint(&app));
 
     std::fs::create_dir_all(&args.out).map_err(|e| {
         VaultlineError::with_source(
@@ -252,6 +316,7 @@ fn run_install(args: TimerInstallArgs) -> Result<()> {
             "no schedules declared: set application.schedule or application.verification.schedule — nothing to schedule",
         ));
     }
+    println!("{}", env_hint(&app));
 
     // daemon-reload so systemd sees the new units, then enable (start only
     // on --now: safe by default).
@@ -358,7 +423,12 @@ mod tests {
             "ExecStart=/usr/bin/vaultline backup run --config /etc/vaultline/thornwa.yml"
         ));
         assert!(service.contains("[Service]\nType=oneshot"));
-        assert!(timer.contains("OnCalendar=*-*-* 2:30:00"));
+        // Regression (audit H5): the service names where its secrets come
+        // from, and carries no value.
+        assert!(service.contains("\nEnvironmentFile=-/etc/vaultline/thornwa.env\n"));
+        assert!(service.contains("# Secrets (PW) come from"));
+        assert!(!service.contains("Environment=PW"));
+        assert!(timer.contains("OnCalendar=*-*-* 2:30:00 UTC"));
         assert!(timer.contains("Persistent=true"));
         assert!(timer.contains("Unit=vaultline-thornwa.service"));
         assert!(timer.contains("WantedBy=timers.target"));
@@ -366,7 +436,7 @@ mod tests {
 
     #[test]
     fn verify_unit_uses_latest_and_its_suffix() {
-        let app = app_with(None, Some("0 9 * * 2-6"));
+        let app = app_with(None, Some("0 9 * * 1-5"));
         let (service, timer, unit) = build_units(
             &app,
             "/usr/bin/vaultline",
@@ -377,7 +447,7 @@ mod tests {
         .expect("some");
         assert_eq!(unit, "vaultline-thornwa-verify");
         assert!(service.contains("backup verify latest"));
-        assert!(timer.contains("OnCalendar=Mon..Fri *-*-* 9:0:00"));
+        assert!(timer.contains("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 9:0:00 UTC"));
     }
 
     #[test]

@@ -545,6 +545,44 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
             "must name the environment variable holding the repository password (never a literal)",
         ));
     }
+    // A literal secret typed where a variable NAME belongs would otherwise
+    // be echoed by "environment variable <secret> is not set" (audit M5):
+    // reject anything that is not a variable name, without quoting it.
+    let s = &app.storage;
+    let mut env_fields: Vec<(String, Option<&str>)> = vec![
+        (
+            "application.storage.password_env".into(),
+            Some(s.password_env.as_str()),
+        ),
+        (
+            "application.storage.access_key_env".into(),
+            s.access_key_env.as_deref(),
+        ),
+        (
+            "application.storage.secret_key_env".into(),
+            s.secret_key_env.as_deref(),
+        ),
+        ("application.storage.region".into(), s.region.as_deref()),
+        (
+            "application.storage.ftp_password_env".into(),
+            s.ftp_password_env.as_deref(),
+        ),
+    ];
+    for (i, db) in app.databases.iter().enumerate() {
+        env_fields.push((
+            format!("application.databases[{i}].url_env"),
+            db.url_env.as_deref(),
+        ));
+    }
+    for (path, value) in env_fields {
+        // The value is never quoted: it may be the secret itself.
+        if value.is_some_and(|v| !v.is_empty() && !is_env_name(v)) {
+            errors.push(ValidationError::new(
+                path,
+                "must be an environment variable NAME (letters, digits, underscore; not starting with a digit) — the value was not shown in case it is a secret; put the secret in the environment and name the variable here",
+            ));
+        }
+    }
     match app.storage.kind {
         WireStorageKind::Local => {
             if app.storage.path.as_deref().unwrap_or("").is_empty() {
@@ -997,6 +1035,17 @@ pub fn read_config_file(path: &Path) -> Result<String> {
 
 /// Load a configuration file end to end: read, parse, validate, convert.
 /// Validation failures are aggregated into one [`VaultlineError`].
+/// Environment-variable name syntax: `[A-Za-z_][A-Za-z0-9_-]*`. The `-`
+/// is tolerated because templates before 2.0.1 derived names like
+/// `RESTIC_PASSWORD_MY-APP` from hyphenated application names.
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 pub fn load(path: &Path) -> Result<Application> {
     let contents = read_config_file(path)?;
     let parsed = parse_str(&contents)?;
@@ -1618,6 +1667,40 @@ application:
             "{:?}",
             outcome.warnings
         );
+    }
+
+    #[test]
+    fn a_literal_secret_in_an_env_field_is_rejected_without_echo() {
+        // Regression (audit M5): a password pasted where the variable NAME
+        // belongs must fail validation, and no message may repeat it.
+        let secret = "hunter2-Secret/UNIQUE+9917==";
+        for (from, to) in [
+            (
+                "password_env: RESTIC_PASSWORD_THORNWA",
+                format!("password_env: \"{secret}\""),
+            ),
+            (
+                "url_env: THORNWA_DATABASE_URL",
+                format!("url_env: \"postgres://u:{secret}@db/x\""),
+            ),
+        ] {
+            assert!(VALID.contains(from), "{from}");
+            let contents = VALID.replace(from, &to);
+            let outcome = validate(parse_str(&contents).expect("parse"));
+            assert!(!outcome.errors.is_empty(), "{to} must be rejected");
+            let rendered = format!("{:?}", outcome.errors);
+            assert!(rendered.contains("environment variable NAME"), "{rendered}");
+            assert!(!rendered.contains("hunter2"), "secret echoed: {rendered}");
+        }
+        assert!(is_env_name("RESTIC_PASSWORD_THORNWA"));
+        assert!(is_env_name("_x1"));
+        assert!(!is_env_name("1X"));
+        assert!(
+            is_env_name("RESTIC_PASSWORD_MY-APP"),
+            "pre-2.0.1 template names"
+        );
+        assert!(!is_env_name("us east 1"));
+        assert!(!is_env_name("pa/ss"));
     }
 
     #[test]

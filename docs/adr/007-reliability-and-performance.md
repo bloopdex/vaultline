@@ -112,3 +112,22 @@ snapshots, cron next-occurrence, state round trip) as medians;
   process that started at the same jiffie) is negligible; a
   lock-file-with-token scheme stays a future option if evidence ever
   demands it.
+
+## Amendment (2.0.1): guarded reclaim, durable state writes
+
+The 2.x stability audit found two gaps (M3, H7):
+
+- **Reclaim race.** Two processes that both read the same dead holder
+  could each remove the lock and create their own, and both proceed
+  (persistent timers firing together at boot make this realistic).
+  Reclaiming now needs a second create-new file, `lock.reclaim`; its
+  holder re-reads the lock and removes it only if it still names the
+  same dead holder. A process that finds the guard taken, or the lock
+  changed, gets the ordinary "another vaultline process" refusal. A
+  guard left by a process that crashed inside that millisecond window
+  is named in the error and removed by hand, like any other lock without
+  evidence.
+- **State durability.** `State::save` writes a per-process temp file
+  (`state.json.<pid>.tmp`), fsyncs it, renames it over `state.json`,
+  and fsyncs the directory on unix, so a power loss leaves either the
+  old or the new state, never a truncated one.
