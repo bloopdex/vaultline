@@ -4,12 +4,11 @@
 //! - arguments are argv arrays — never shell interpolation
 //! - the repository password travels via the `RESTIC_PASSWORD` environment
 //!   variable, never argv (argv is visible in the process table)
-//! - failures are classified by **exit code + stderr message** (see
-//!   [`classify_failure`]): the exit-code tables differ between restic
-//!   versions (empirically verified on 0.19.1, 2026-09-07: missing
-//!   repository → 10, wrong password → 12; older restic used 3/10/11/12),
-//!   and the messages are stable across both. Anything unrecognized is a
-//!   failure, never a guess.
+//! - restic below the supported floor (0.17.1) is refused before any use
+//!   (exit 8, [`Restic::locate`])
+//! - failures are classified by **restic's exit code** (see
+//!   [`classify_failure`]); message text is shown, never parsed for control
+//!   flow. Anything unrecognized is a failure, never a guess.
 //! - `--json` output is parsed tolerantly (unrecognized lines and fields are
 //!   ignored); a missing or malformed *summary* line is an operational
 //!   failure, never a crash
@@ -20,7 +19,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use vaultline_core::error::{ErrorKind, Result, VaultlineError};
+use vaultline_core::error::{Category, ErrorKind, Result, VaultlineError};
 
 /// restic failure classes, derived from exit code + stderr message
 /// (ADR-V0-2 amendment 2026-09-07 — see [`classify_failure`]).
@@ -32,8 +31,6 @@ pub enum ResticFailure {
     Locked,
     /// The repository password (or key) was rejected.
     WrongPassword,
-    /// restic does not know the command we issued.
-    UnknownCommand,
     /// The run was interrupted.
     Interrupted,
     /// Any other failure.
@@ -56,15 +53,108 @@ pub struct BackupSummary {
     pub unreadable: Vec<String>,
 }
 
+/// The oldest restic 3.0 supports (ADR-013, DECISIONS §9).
+pub const RESTIC_FLOOR: (u32, u32, u32) = (0, 17, 1);
+
+/// Parse `restic 0.17.1 compiled with go1.22 on linux/amd64` (and dev
+/// builds such as `restic 0.18.0-dev (compiled manually)`) into a version.
+pub fn parse_restic_version(line: &str) -> Option<(u32, u32, u32)> {
+    let mut words = line.split_whitespace();
+    if words.next()? != "restic" {
+        return None;
+    }
+    let mut parts = words.next()?.trim_start_matches('v').split('.');
+    let mut number = || -> Option<u32> {
+        let part = parts.next()?;
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    Some((number()?, number()?, number().unwrap_or(0)))
+}
+
+/// Refuse a restic below the floor, naming the upgrade path.
+pub fn check_restic_version(line: &str) -> Result<(u32, u32, u32)> {
+    let (a, b, c) = RESTIC_FLOOR;
+    let Some(version) = parse_restic_version(line) else {
+        return Err(VaultlineError::categorized(
+            ErrorKind::Operational,
+            Category::Dependency,
+            format!(
+                "cannot read the restic version from {line:?}; Vaultline 3 needs restic {a}.{b}.{c} or newer"
+            ),
+        ));
+    };
+    if version < RESTIC_FLOOR {
+        let (x, y, z) = version;
+        return Err(VaultlineError::categorized(
+            ErrorKind::Operational,
+            Category::Dependency,
+            format!(
+                "restic {x}.{y}.{z} is too old: Vaultline 3 needs restic {a}.{b}.{c} or newer. Install the official static binary from https://github.com/restic/restic/releases or run `restic self-update` (distribution packages such as Ubuntu 24.04's 0.16.4 are too old); Vaultline 2.0.x still supports older restic"
+            ),
+        ));
+    }
+    Ok(version)
+}
+
 impl Restic {
-    /// Locate the restic binary: `VAULTLINE_RESTIC_BIN` overrides, else
-    /// `restic` on PATH.
+    /// Locate the restic binary (`VAULTLINE_RESTIC_BIN` overrides, else
+    /// `restic` on PATH) and refuse it when it is below the floor. The
+    /// version is probed once per process.
     pub fn locate() -> Result<Self> {
+        static CHECKED: std::sync::OnceLock<std::result::Result<String, (Category, String)>> =
+            std::sync::OnceLock::new();
+        let restic = Self::locate_unchecked()?;
+        let checked = CHECKED.get_or_init(|| {
+            restic
+                .version_line()
+                .and_then(|line| check_restic_version(&line).map(|_| line))
+                .map_err(|e| (e.category(), e.to_string()))
+        });
+        match checked {
+            Ok(_) => Ok(restic),
+            Err((category, message)) => Err(VaultlineError::categorized(
+                ErrorKind::Operational,
+                *category,
+                message.clone(),
+            )),
+        }
+    }
+
+    /// The first line of `restic version`.
+    pub fn version_line(&self) -> Result<String> {
+        let output = Command::new(&self.bin)
+            .arg("version")
+            .output()
+            .map_err(|e| self.spawn_error(e))?;
+        if !output.status.success() {
+            return Err(VaultlineError::categorized(
+                ErrorKind::Operational,
+                Category::Dependency,
+                format!(
+                    "{} version failed (exit {:?})",
+                    self.bin.display(),
+                    output.status.code()
+                ),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string())
+    }
+
+    /// Locate the binary without the version check (doctor reports the
+    /// version itself).
+    pub fn locate_unchecked() -> Result<Self> {
         if let Some(env_bin) = std::env::var_os("VAULTLINE_RESTIC_BIN") {
             let bin = PathBuf::from(&env_bin);
             if !bin.is_file() {
-                return Err(VaultlineError::new(
+                return Err(VaultlineError::categorized(
                     ErrorKind::Operational,
+                    Category::Dependency,
                     format!(
                         "VAULTLINE_RESTIC_BIN points to {}, which does not exist",
                         bin.display()
@@ -109,12 +199,15 @@ impl Restic {
         if output.status.success() {
             return Ok(());
         }
+        // The one message test in control flow: restic has no exit code for
+        // "init on an existing repository" (it exits 1), and probing first
+        // hangs on a missing s3 bucket (above).
         let stderr_text = String::from_utf8_lossy(&output.stderr);
         if stderr_text.contains("already exists") {
             return Ok(());
         }
         match output.status.code() {
-            Some(code) => Err(classify_failure(code, &output.stderr).into_error(&output.stderr)),
+            Some(code) => Err(classify_failure(code).into_error(&output.stderr)),
             None => Err(VaultlineError::new(
                 ErrorKind::Operational,
                 "restic was terminated by a signal",
@@ -357,8 +450,9 @@ impl Restic {
 
     fn spawn_error(&self, e: std::io::Error) -> VaultlineError {
         if e.kind() == std::io::ErrorKind::NotFound {
-            VaultlineError::new(
+            VaultlineError::categorized(
                 ErrorKind::Operational,
+                Category::Dependency,
                 format!(
                     "restic not found (looked for {}): install restic or point VAULTLINE_RESTIC_BIN at the binary",
                     self.bin.display()
@@ -372,7 +466,7 @@ impl Restic {
     fn ensure_success(&self, output: &std::process::Output) -> Result<()> {
         match output.status.code() {
             Some(0) => Ok(()),
-            Some(code) => Err(classify_failure(code, &output.stderr).into_error(&output.stderr)),
+            Some(code) => Err(classify_failure(code).into_error(&output.stderr)),
             None => Err(VaultlineError::new(
                 ErrorKind::Operational,
                 "restic was terminated by a signal",
@@ -381,65 +475,19 @@ impl Restic {
     }
 }
 
-/// Classify a restic failure by exit code + stderr message.
-///
-/// Why messages decide first (ADR-V0-2 amendment 2026-09-07, part 2):
-/// the exit-code tables differ between restic versions — empirically,
-/// across THREE generations now. restic 0.19.1: a missing repository
-/// exits 10 ("repository does not exist"), a wrong password exits 12
-/// ("wrong password or no key found"), lock contention blocks rather
-/// than erroring. The historical table: 3 (missing repo), 10 (lock),
-/// 11 (wrong password), 12 (unknown command). restic 0.16.4
-/// (ubuntu-latest's apt package — probed against a container,
-/// 2026-09-07): a wrong password exits **1**. The stderr messages are
-/// stable across all three tables, so a stable message is stronger
-/// evidence than a drifted code; unlisted codes with unlisted messages
-/// stay generic failures — never guessed.
-pub fn classify_failure(code: i32, stderr: &[u8]) -> ResticFailure {
-    let text = String::from_utf8_lossy(stderr);
-    // The stable messages, across every recorded table.
-    if text.contains("wrong password or no key found") {
-        return ResticFailure::WrongPassword;
-    }
-    if text.contains("unknown command") {
-        return ResticFailure::UnknownCommand;
-    }
-    if text.contains("repository does not exist") {
-        return ResticFailure::RepoMissing;
-    }
-    // restic 0.16.4 (Ubuntu 24.04's package) has no such message: a
-    // missing repository is "unable to open config file: stat …: no such
-    // file or directory" plus this hint (recorded in CI, 2026-12-24). The
-    // hint alone also follows other stat errors, so both must match.
-    if text.contains("Is there a repository at the following location?")
-        && text.contains("no such file or directory")
-    {
-        return ResticFailure::RepoMissing;
-    }
-    // restic >= 0.17 exits 11 on lock contention ("unable to create lock
-    // in backend: repository is already locked by PID … on HOST"); the
-    // code table below would misread that as a wrong password.
-    if text.contains("unable to create lock") || text.contains("repository is already locked") {
-        return ResticFailure::Locked;
-    }
+/// Classify a restic failure by its exit code alone (DECISIONS §4, the
+/// 0.17.1 floor). restic >= 0.17.1 documents: 1 fatal, 3 a backup that
+/// could not read some source data, 10 repository does not exist, 11 the
+/// repository lock could not be acquired, 12 wrong password, 130
+/// interrupted. Message text is displayed (in [`ResticFailure::into_error`])
+/// but never decides the class — the 2.0.x message classifier, needed for
+/// restic 0.16.4, stays on `release/2.0.x`. Interruption is Vaultline's own
+/// knowledge: exit 130 is supporting evidence only (probe §1).
+pub fn classify_failure(code: i32) -> ResticFailure {
     match code {
-        // 3 is not a repository state: restic's backup exits 3 when it
-        // made the snapshot but could not read some source data (handled
-        // in `backup`). A missing repository is recognized by its message
-        // above, in every restic generation.
-        // 10: restic 0.19.x "repository does not exist"; historically the
-        // lock code. The message disambiguates.
-        10 => {
-            if text.contains("lock") {
-                ResticFailure::Locked
-            } else {
-                ResticFailure::RepoMissing
-            }
-        }
-        // 11: historical wrong-password; 12: restic 0.19.x wrong-password
-        // and the historical unknown-command. The messages above already
-        // caught the disambiguating cases.
-        11 | 12 => ResticFailure::WrongPassword,
+        10 => ResticFailure::RepoMissing,
+        11 => ResticFailure::Locked,
+        12 => ResticFailure::WrongPassword,
         130 => ResticFailure::Interrupted,
         _ => ResticFailure::Generic,
     }
@@ -450,8 +498,9 @@ impl ResticFailure {
     /// lock holder, the generic tail). It never receives the password.
     pub(crate) fn into_error(self, stderr: &[u8]) -> VaultlineError {
         match self {
-            ResticFailure::RepoMissing => VaultlineError::new(
+            ResticFailure::RepoMissing => VaultlineError::categorized(
                 ErrorKind::Operational,
+                Category::RepositoryMissing,
                 "repository does not exist".to_string(),
             ),
             ResticFailure::Locked => {
@@ -468,24 +517,23 @@ impl ResticFailure {
                 } else {
                     format!(" ({})", holder.join("; "))
                 };
-                VaultlineError::new(
+                VaultlineError::categorized(
                     ErrorKind::Operational,
+                    Category::LockBusy,
                     format!(
                         "the repository is locked by another restic process{holder}. If that operation is still running on any machine, wait for it to finish and retry; if it was interrupted, `vaultline backup unlock` removes stale locks"
                     ),
                 )
             }
-            ResticFailure::WrongPassword => VaultlineError::new(
+            ResticFailure::WrongPassword => VaultlineError::categorized(
                 ErrorKind::Config,
+                Category::Credentials,
                 // Never the value: this text reaches stderr and the logs.
                 "the repository password was rejected — check the environment variable named by application.storage.password_env".to_string(),
             ),
-            ResticFailure::UnknownCommand => VaultlineError::new(
-                ErrorKind::Internal,
-                "restic does not know the command we issued — this is a vaultline bug (check the restic version)".to_string(),
-            ),
-            ResticFailure::Interrupted => VaultlineError::new(
+            ResticFailure::Interrupted => VaultlineError::categorized(
                 ErrorKind::Operational,
+                Category::Interrupted,
                 "restic was interrupted".to_string(),
             ),
             ResticFailure::Generic => {
@@ -645,7 +693,7 @@ mod tests {
         let stderr = br#"{"message_type":"error","error":{"message":"open C:\\src\\locked.txt: The process cannot access the file because it is being used by another process."},"during":"archival","item":"C:\\src\\locked.txt"}
 {"message_type":"exit_error","code":3,"message":"Warning: at least one source file could not be read"}
 "#;
-        assert_eq!(classify_failure(3, stderr), ResticFailure::Generic);
+        assert_eq!(classify_failure(3), ResticFailure::Generic);
         let items = unreadable_items(stderr);
         assert_eq!(items.len(), 1, "{items:?}");
         assert!(items[0].contains("locked.txt"), "{items:?}");
@@ -658,105 +706,80 @@ mod tests {
     }
 
     #[test]
-    fn restic_019_missing_repo_is_classified() {
-        // Empirically verified on restic 0.19.1 (2026-09-07).
-        assert_eq!(
-            classify_failure(
-                10,
-                b"Fatal: repository does not exist: unable to open config file\n"
-            ),
-            ResticFailure::RepoMissing
-        );
-    }
-
-    #[test]
-    fn old_restic_exit_codes_are_classified_by_message() {
-        // The historical table (restic < 0.19): 3 missing, 10 lock,
-        // 11 wrong password, 12 unknown command.
-        assert_eq!(
-            classify_failure(3, b"Fatal: repository does not exist\n"),
-            ResticFailure::RepoMissing
-        );
-        assert_eq!(
-            classify_failure(10, b"unable to create lock in backend: already locked\n"),
-            ResticFailure::Locked
-        );
-        assert_eq!(
-            classify_failure(11, b"Fatal: wrong password or no key found\n"),
-            ResticFailure::WrongPassword
-        );
-        assert_eq!(
-            classify_failure(12, b"unknown command \"nope\"\n"),
-            ResticFailure::UnknownCommand
-        );
-    }
-
-    #[test]
-    fn restic_019_wrong_password_is_classified() {
-        assert_eq!(
-            classify_failure(12, b"Fatal: wrong password or no key found\n"),
-            ResticFailure::WrongPassword
-        );
-    }
-
-    #[test]
-    fn restic_0164_wrong_password_is_classified_by_message() {
-        // restic 0.16.4 (ubuntu-latest's apt package — probed against a
-        // container, 2026-09-07) exits 1 with the same stable message
-        // the older tables used 11/12 for. The message decides.
-        assert_eq!(
-            classify_failure(1, b"Fatal: wrong password or no key found\n"),
-            ResticFailure::WrongPassword
-        );
-        assert_eq!(
-            classify_failure(1, b"Fatal: unknown command \"nope\"\n"),
-            ResticFailure::UnknownCommand
-        );
-        assert_eq!(
-            classify_failure(1, b"Fatal: repository does not exist\n"),
-            ResticFailure::RepoMissing
-        );
-    }
-
-    #[test]
-    fn restic_0164_missing_local_repository_is_classified() {
-        // The exact stderr restic 0.16.4 printed for a missing local
-        // repository (CI run 51648082453, `backup unlock`).
-        assert_eq!(
-            classify_failure(
-                1,
-                b"Fatal: unable to open config file: stat /tmp/.tmp0wZL0H/repos/thornwa/config: no such file or directory\nIs there a repository at the following location?\n/tmp/.tmp0wZL0H/repos/thornwa\n"
-            ),
-            ResticFailure::RepoMissing
-        );
-        // The same hint after a different stat error is not a missing
-        // repository: it stays generic, with restic's own text shown.
-        assert_eq!(
-            classify_failure(
-                1,
-                b"Fatal: unable to open config file: stat /srv/repo/config: permission denied\nIs there a repository at the following location?\n/srv/repo\n"
-            ),
-            ResticFailure::Generic
-        );
+    fn restic_exit_codes_decide_the_class() {
+        // restic >= 0.17.1's documented table (the 3.0 floor).
+        assert_eq!(classify_failure(10), ResticFailure::RepoMissing);
+        assert_eq!(classify_failure(11), ResticFailure::Locked);
+        assert_eq!(classify_failure(12), ResticFailure::WrongPassword);
+        assert_eq!(classify_failure(130), ResticFailure::Interrupted);
     }
 
     #[test]
     fn unknown_exit_codes_are_generic_never_guessed() {
-        assert_eq!(classify_failure(77, b""), ResticFailure::Generic);
-        assert_eq!(
-            classify_failure(1, b"Fatal: something broke\n"),
-            ResticFailure::Generic
-        );
-        assert_eq!(classify_failure(130, b""), ResticFailure::Interrupted);
+        assert_eq!(classify_failure(77), ResticFailure::Generic);
+        assert_eq!(classify_failure(1), ResticFailure::Generic);
+        assert_eq!(classify_failure(2), ResticFailure::Generic);
+    }
+
+    /// The 2.0.x message fixtures (restic 0.16.4's exit-1 texts, CI run
+    /// 51648082453): in 3.0 a message never decides the class — those
+    /// restic versions are refused before use, and the 0.16.4 classifier
+    /// lives on `release/2.0.x`. The text is still shown to the user.
+    #[test]
+    fn messages_never_decide_the_class() {
+        for stderr in [
+            &b"Fatal: wrong password or no key found\n"[..],
+            b"Fatal: repository does not exist\n",
+            b"unable to create lock in backend: already locked\n",
+            b"Fatal: unable to open config file: stat /tmp/.tmp0wZL0H/repos/thornwa/config: no such file or directory\nIs there a repository at the following location?\n/tmp/.tmp0wZL0H/repos/thornwa\n",
+        ] {
+            assert_eq!(classify_failure(1), ResticFailure::Generic);
+            let err = classify_failure(1).into_error(stderr);
+            let first = String::from_utf8_lossy(stderr);
+            let first = first.lines().next().unwrap_or_default().to_string();
+            assert!(err.to_string().contains(&first), "{err}");
+        }
     }
 
     #[test]
     fn error_kinds_follow_the_exit_code_contract() {
-        assert_eq!(ResticFailure::RepoMissing.into_error(b"").exit_code(), 1);
-        assert_eq!(ResticFailure::Locked.into_error(b"").exit_code(), 1);
-        assert_eq!(ResticFailure::WrongPassword.into_error(b"").exit_code(), 2);
-        assert_eq!(ResticFailure::UnknownCommand.into_error(b"").exit_code(), 1);
+        assert_eq!(ResticFailure::RepoMissing.into_error(b"").exit_code(), 7);
+        assert_eq!(ResticFailure::Locked.into_error(b"").exit_code(), 5);
+        assert_eq!(ResticFailure::WrongPassword.into_error(b"").exit_code(), 6);
+        assert_eq!(ResticFailure::Interrupted.into_error(b"").exit_code(), 130);
         assert_eq!(ResticFailure::Generic.into_error(b"").exit_code(), 1);
+    }
+
+    #[test]
+    fn restic_versions_below_the_floor_are_refused() {
+        assert_eq!(
+            parse_restic_version("restic 0.17.1 compiled with go1.22.5 on linux/amd64"),
+            Some((0, 17, 1))
+        );
+        assert_eq!(
+            parse_restic_version("restic 0.18.0-dev (compiled manually) compiled with go1.23"),
+            Some((0, 18, 0))
+        );
+        assert_eq!(parse_restic_version("rustic 0.9"), None);
+        assert!(
+            check_restic_version("restic 0.17.1 compiled with go1.22.5 on linux/amd64").is_ok()
+        );
+        assert!(
+            check_restic_version("restic 0.20.0 compiled with go1.25 on windows/amd64").is_ok()
+        );
+        assert!(check_restic_version("restic 1.0.0 compiled with go1.30 on linux/amd64").is_ok());
+        for old in [
+            "restic 0.16.4 compiled with go1.21.6 on linux/amd64",
+            "restic 0.17.0 compiled with go1.22.5 on linux/amd64",
+        ] {
+            let err = check_restic_version(old).expect_err(old);
+            assert_eq!(err.exit_code(), 8, "{old}");
+            assert!(err.to_string().contains("0.17.1 or newer"), "{err}");
+            assert!(err.to_string().contains("self-update"), "{err}");
+        }
+        let err = check_restic_version("garbage").expect_err("unparseable");
+        assert_eq!(err.exit_code(), 8);
+        assert!(err.to_string().contains("\"garbage\""), "{err}");
     }
 
     #[test]
@@ -795,13 +818,10 @@ the `unlock` command can be used to remove stale locks\n";
 
     #[test]
     fn restic_020_lock_contention_is_locked_not_wrong_password() {
-        assert_eq!(
-            classify_failure(11, RESTIC_020_LOCKED),
-            ResticFailure::Locked
-        );
+        assert_eq!(classify_failure(11), ResticFailure::Locked);
         let err = ResticFailure::Locked.into_error(RESTIC_020_LOCKED);
         let text = err.to_string();
-        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.exit_code(), 5);
         assert!(text.contains("locked by PID 31084 on web-1"), "{text}");
         assert!(text.contains("lock was created at"), "{text}");
         assert!(text.contains("vaultline backup unlock"), "{text}");

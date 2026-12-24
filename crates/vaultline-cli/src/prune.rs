@@ -71,12 +71,9 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
         if args.json {
             // stdout stays one JSON document in --json mode (audit Low).
             eprintln!("{note}");
-            println!(
-                "{}",
-                serde_json::json!({
-                    "plan": [], "kept": 0, "to_forget": 0, "missing": [], "applied": false,
-                })
-            );
+            crate::output::json(serde_json::json!({
+                "plan": [], "kept": 0, "to_forget": 0, "missing": [], "applied": false,
+            }));
         } else {
             println!("{note}");
         }
@@ -296,7 +293,7 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     })();
     if args.json {
         json_doc["applied"] = (args.apply && outcome.is_ok()).into();
-        println!("{json_doc}");
+        crate::output::json(json_doc);
     }
     outcome
 }

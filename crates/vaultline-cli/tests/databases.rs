@@ -443,7 +443,7 @@ fn missing_database_url_env_fails_fast() {
         .env("VAULTLINE_STATE_DIR", fixture.state_dir())
         .env_remove("MISSING_DB_URL")
         .assert()
-        .code(2)
+        .code(6) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("MISSING_DB_URL"));
 }
 

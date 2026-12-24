@@ -70,6 +70,33 @@ pub enum Command {
     Version(VersionArgs),
 }
 
+impl Command {
+    /// The JSON schema name (`vaultline.<name>/1`) and whether `--json` was
+    /// requested.
+    pub fn contract(&self) -> (&'static str, bool) {
+        match self {
+            Command::Init(_) => ("init", false),
+            Command::Validate(a) => ("validate", a.json),
+            Command::Backup(b) => match &b.command {
+                BackupCommand::Run(a) => ("backup-run", a.json),
+                BackupCommand::List(a) => ("backup-list", a.json),
+                BackupCommand::Verify(a) => ("backup-verify", a.json),
+                BackupCommand::Inspect(a) => ("backup-inspect", a.json),
+                BackupCommand::Prune(a) => ("backup-prune", a.json),
+                BackupCommand::Unlock(_) => ("backup-unlock", false),
+            },
+            Command::Restore(a) => ("restore", a.json),
+            Command::Schedule(s) => match &s.command {
+                crate::schedule::ScheduleCommand::Run(a) => ("schedule-run", a.json),
+            },
+            Command::Doctor(a) => ("doctor", a.json),
+            Command::Status(a) => ("status", a.json),
+            Command::Timer(_) => ("timer", false),
+            Command::Version(a) => ("version", a.json),
+        }
+    }
+}
+
 #[derive(clap::Args)]
 pub struct VersionArgs {
     /// Machine-readable output on stdout.
@@ -138,15 +165,12 @@ pub fn run_version(args: VersionArgs) -> Result<(), VaultlineError> {
     // the CLI orchestrates. `--json` is machine-readable; the human
     // form stays plain for scripts.
     if args.json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "name": "vaultline",
-                "version": env!("CARGO_PKG_VERSION"),
-                "state_schema": vaultline_core::state::STATE_VERSION,
-                "engine": "restic",
-            })
-        );
+        crate::output::json(serde_json::json!({
+            "name": "vaultline",
+            "version": env!("CARGO_PKG_VERSION"),
+            "state_schema": vaultline_core::state::STATE_VERSION,
+            "engine": "restic",
+        }));
     } else {
         println!("vaultline {}", env!("CARGO_PKG_VERSION"));
         println!("state schema: v{}", vaultline_core::state::STATE_VERSION);
@@ -460,11 +484,7 @@ fn emit_json(outcome: &vaultline_core::config::ValidationOutcome) {
             summary: None,
         },
     };
-    // stdout is the machine channel; if this serialization fails the error is
-    // reported as an operational failure.
-    if let Err(e) = serde_json::to_writer(std::io::stdout(), &json) {
-        eprintln!("error: cannot write JSON output: {e}");
-    }
+    crate::output::json(serde_json::to_value(&json).expect("validation result serializes"));
 }
 
 #[cfg(test)]

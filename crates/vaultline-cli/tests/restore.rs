@@ -469,7 +469,7 @@ fn verify_reaches_l4_and_records_it() {
         .env("VAULTLINE_TEST_PASSWORD", "test-password")
         .env("VAULTLINE_STATE_DIR", fixture.state_dir())
         .assert()
-        .code(1)
+        .code(4) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("FAILED at L4"));
 }
 
@@ -1178,7 +1178,7 @@ fn concurrent_restore_is_refused_by_the_lock() {
         .env("VAULTLINE_STATE_DIR", fixture.state_dir())
         .assert()
         .failure()
-        .code(1)
+        .code(5) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("another vaultline process"));
 
     let _ = holder.kill();
@@ -1282,7 +1282,7 @@ fn verify_fails_at_l3_when_the_engine_lost_the_snapshot() {
         .env("VAULTLINE_STATE_DIR", fixture.state_dir())
         .assert()
         .failure()
-        .code(1)
+        .code(4) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains("FAILED at L3"));
 }
 

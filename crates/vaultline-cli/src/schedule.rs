@@ -138,14 +138,10 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
 
     if !backup_due && !verify_due {
         if args.json {
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "ran": "nothing",
-                    "explanation": explanation,
-                }))
-                .expect("json serializes")
-            );
+            crate::output::json(serde_json::json!({
+                "ran": [],
+                "explanation": explanation,
+            }));
         } else {
             println!("nothing due — no jobs ran");
             println!(
@@ -163,18 +159,38 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
     }
 
     let backup_ran = backup_due;
+    let mut ran = Vec::new();
+    let mut nested = serde_json::Map::new();
     if backup_due {
-        println!(
+        // Progress lines go to stderr in --json mode: stdout is one document.
+        let say = |line: String| {
+            if args.json {
+                eprintln!("{line}")
+            } else {
+                println!("{line}")
+            }
+        };
+        say(format!(
             "backup due (schedule \"{}\", last ran {}) — running",
             app.schedule.as_deref().unwrap_or("?"),
             last_backup
                 .map(|t| t.to_rfc3339())
                 .unwrap_or_else(|| "never".to_string())
-        );
-        crate::backup::run_backup(crate::backup::BackupRunArgs {
+        ));
+        ran.push("backup");
+        let result = crate::backup::run_backup(crate::backup::BackupRunArgs {
             config: args.config.clone(),
             json: args.json,
-        })?;
+        });
+        if let Some(doc) = crate::output::take() {
+            nested.insert("backup".into(), doc);
+        }
+        if args.json {
+            crate::output::json(serde_json::json!({
+                "ran": ran, "explanation": explanation, "jobs": nested,
+            }));
+        }
+        result?;
         metrics::emit_u64("schedule_backups_due_run", 1);
     }
 
@@ -194,19 +210,38 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
                 .last_verify_at = Some(now);
             state.save(&state_path)?;
         }
-        println!(
+        let line = format!(
             "verification due (schedule \"{}\", last ran {}) — verifying latest",
             app.verification.schedule.as_deref().unwrap_or("?"),
             last_verify
                 .map(|t| t.to_rfc3339())
                 .unwrap_or_else(|| "never".to_string())
         );
-        crate::restore::run_verify(crate::restore::BackupVerifyArgs {
+        if args.json {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+        ran.push("verification");
+        let result = crate::restore::run_verify(crate::restore::BackupVerifyArgs {
             config: args.config.clone(),
             snapshot: "latest".to_string(),
             json: args.json,
-        })?;
+        });
+        if let Some(doc) = crate::output::take() {
+            nested.insert("verification".into(), doc);
+        }
+        if args.json {
+            crate::output::json(serde_json::json!({
+                "ran": ran, "explanation": explanation, "jobs": nested,
+            }));
+        }
+        result?;
         metrics::emit_u64("schedule_verifications_due_run", 1);
+    } else if args.json {
+        crate::output::json(serde_json::json!({
+            "ran": ran, "explanation": explanation, "jobs": nested,
+        }));
     }
 
     metrics::emit_u64("schedule_runs", 1);

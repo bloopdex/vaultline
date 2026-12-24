@@ -300,7 +300,7 @@ fn l6_failing_check_fails_but_l5_is_recorded() {
         .env("VAULTLINE_STATE_DIR", fixture.state_dir())
         .assert()
         .failure()
-        .code(1)
+        .code(4) // 3.0 exit-code contract (DECISIONS §4)
         .stderr(predicate::str::contains(
             "app check \"uploads-present\" FAILED",
         ));

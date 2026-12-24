@@ -62,9 +62,10 @@ only when measurement demonstrates a need.
 `vaultline-cli::engine` is the restic adapter (ADR-002): a subprocess
 with argv-only arguments (never shell interpolation), the repository
 password as an environment variable (never argv), `--json` output parsed
-tolerantly, and failures classified by exit code + stderr message — the
-amendment in ADR-002 records why (the exit-code tables differ between
-restic versions; the messages are stable). The storage adapter builds
+tolerantly, and failures classified by restic's exit code. 3.0 refuses
+restic below 0.17.1 (exit 8), the first version with a documented
+exit-code table; the 2.0.x message-based classifier stays on
+`release/2.0.x` (ADR-013). The storage adapter builds
 restic repository URLs for local / s3 / sftp / ftp targets (ADR-004,
 ADR-011) and the per-backend restic options (`restic_storage_opts`: the
 sftp ssh arguments, or the rclone program for ftp), and

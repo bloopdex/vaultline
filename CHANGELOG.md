@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased (3.0)
+
+Development of 3.0 on `master`. The design is in `docs/3.0/`.
+
+### Breaking
+- **restic 0.17.1 or newer is required.** An older restic is refused
+  with exit 8, naming the upgrade path. Ubuntu 24.04's package (0.16.4)
+  is too old. Vaultline 2.0.x keeps supporting it.
+- **New exit codes** ([docs/exit-codes.md](docs/exit-codes.md)):
+  - 3 for an incomplete backup;
+  - 4 for a failed verification (L3–L6, and app checks);
+  - 5 when a lock is held;
+  - 6 for a missing or rejected credential;
+  - 7 for a missing repository;
+  - 8 for a missing or old restic.
+
+  Scripts testing `== 1` or `== 2` need updating. A non-zero test is
+  unaffected.
+- **`--json` prints exactly one document**, with `schema`, `outcome` and
+  `exit_code`, and `category`/`message` on failure. `backup list --json`
+  now prints `{"snapshots": [...]}`. `schedule run --json` now prints one
+  document, and its progress lines go to stderr.
+
+### Changed
+- restic failures are classified by restic's exit code, never by message
+  text.
+
 ## 2.0.3 — 2026-12-24
 
 A narrowly scoped maintenance release on the 2.0.x line: one diagnosis

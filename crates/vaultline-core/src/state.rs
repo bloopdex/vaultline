@@ -280,8 +280,9 @@ impl StateLock {
                         // the lock still names a dead holder.
                         let guard_path = state_dir.join("lock.reclaim");
                         let Ok(guard) = Self::try_create(&guard_path, None) else {
-                            return Err(VaultlineError::new(
+                            return Err(VaultlineError::categorized(
                                 ErrorKind::Operational,
+                                crate::error::Category::LockBusy,
                                 format!(
                                     "another vaultline process is reclaiming the stale lock {}; retry shortly (if none is running, remove {})",
                                     path.display(),
@@ -354,8 +355,9 @@ impl StateLock {
 }
 
 fn held_error(path: &Path) -> VaultlineError {
-    VaultlineError::new(
+    VaultlineError::categorized(
         ErrorKind::Operational,
+        crate::error::Category::LockBusy,
         format!(
             "another vaultline process is running (lock held: {}); if no process is running, remove the stale lock file",
             path.display()
