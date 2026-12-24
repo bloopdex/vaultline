@@ -162,13 +162,12 @@ and the pre-0.8.0 capture-path fallback — are recorded in
 
 ## Install
 
-> **Release status — read before installing.** The latest release,
-> v2.0.0, prints the repository password when the repository is locked
-> or the password is wrong, and it predates FTP/FTPS storage,
-> `backup unlock` and the 2.0.1 reliability fixes this README describes
-> ([CHANGELOG](CHANGELOG.md), [security advisory](docs/security-advisory-2.0.1.md)).
-> Until 2.0.1 is published, build from source (`cargo build --release`)
-> to get them. Every earlier release has the same password disclosure.
+> **Security: upgrade to 2.0.1.** Every release before 2.0.1 can print
+> the repository password when the repository is locked or the password
+> is wrong. Check your logs and rotate if needed:
+> [security advisory](docs/security-advisory-2.0.1.md). 2.0.1 also
+> changes cron weekday numbering and how systemd timers get their
+> secrets — read the [CHANGELOG](CHANGELOG.md) before upgrading.
 
 Prebuilt binaries ship with every release at
 https://github.com/bloopdex/vaultline/releases (checksum-verified
@@ -177,15 +176,15 @@ installers, `docs/release/RELEASE-CHECKLIST.md` documents the pipeline):
 ```sh
 # Linux x86_64 — downloads the static musl binary, verifies SHA-256,
 # installs to ~/.local/bin/vaultline
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.0/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.1/install.sh)"
 
 # or a pinned version / mirror
-sh scripts/install.sh 2.0.0
+sh scripts/install.sh 2.0.1
 ```
 
 ```powershell
 # Windows x86_64 — same contract, installs under %LOCALAPPDATA%\Programs
-powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 2.0.0
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 2.0.1
 ```
 
 The only runtime requirement is a restic binary (plus the dump tools a

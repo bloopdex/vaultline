@@ -1,7 +1,7 @@
 # Security advisory: repository password printed in an error message
 
-**Status:** fixed in 2.0.1 (in preparation, not yet released). Fixing
-commit on master: `bb5c375`.
+**Status:** fixed in 2.0.1, released 2026-12-24. Fixing commit on
+master: `bb5c375`.
 **Affected:** every published release (v0.8.0, v0.9.0, v1.0.0, v2.0.0).
 **Severity:** high for hosts whose logs are collected or readable by
 others; otherwise the exposure stays on the host that already holds the
@@ -64,8 +64,8 @@ if the run hit a lock.
 
 ## What to do
 
-1. **Upgrade to 2.0.1** when it is released (or build from source at a
-   commit that contains `bb5c375`).
+1. **Upgrade to 2.0.1** (installers in the README, or build from source
+   at tag `v2.0.1`). Read the CHANGELOG's "Behavior changes" first.
 2. **If a match shows the correct password, rotate it.** restic
    repository passwords protect the repository's key files:
 

@@ -1,14 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.1 — 2026-12-24
 
-FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
-(ADR-011); recovery after interrupted runs (ADR-012).
-
-Planned as **2.0.1**, a security and stabilization release: it fixes
-every release blocker of the 2.x stability audit
-(`docs/VAULTLINE-2X-STABILITY-AUDIT.md`). Upgrade from any earlier
-release; read the advisory first.
+A security and stabilization release: it fixes every release blocker
+of the 2.x stability audit (`docs/VAULTLINE-2X-STABILITY-AUDIT.md`),
+and ships FTP/FTPS storage, SFTP hardening (ADR-011) and recovery after
+interrupted runs (ADR-012). Upgrade from any earlier release; read the
+advisory and "Behavior changes" first.
 
 ### Security
 
@@ -87,7 +85,7 @@ release; read the advisory first.
   checksum-verified restic, sqlite3 and rclone are installed and
   `VAULTLINE_TEST_REQUIRE=1` makes a skip fail the job.
 
-### Earlier unreleased changes
+### Also in 2.0.1: FTP/FTPS, SFTP hardening, unlock, pending reclamation
 
 - **Security fix: a wrong repository password was printed.** The
   diagnostic for a rejected password interpolated the password *value*
