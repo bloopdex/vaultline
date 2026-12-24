@@ -12,6 +12,13 @@
 # docs/testing.md); the Docker suites need Linux containers
 # and stay #[ignore]d there, reported as ignored (docs/testing.md).
 #
+# Engine compatibility: the plain ubuntu job uses the distro's restic
+# (0.18.1 on ubuntu-latest), Windows the pinned 0.20.0. Two more ubuntu
+# jobs run the same gates with pinned, checksum-verified older engines:
+# 0.17.1 (the floor proposed for 3.0, ADR-013) and 0.16.4 (what
+# `apt install restic` gives on Ubuntu 24.04 LTS). The 2.0.x code makes
+# no version check, so these jobs are the evidence for those versions.
+#
 # Trigger map: pushes to master and v* tags run the full gates; pull requests
 # run the same gates pre-merge.
 
@@ -32,11 +39,22 @@ concurrency:
 
 jobs:
   build-test:
-    name: build & test (${{ matrix.os }})
+    name: build & test (${{ matrix.os }}${{ matrix.restic && format(', restic {0}', matrix.restic) || '' }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # All entries via include: an include entry with a new key would
+        # otherwise extend the existing ubuntu combination instead of
+        # adding a job.
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: ubuntu-latest
+            restic: '0.17.1'
+            restic_sha: bdfaf16fe933136e3057e64e28624f2e0451dbd47e23badb2d37dbb60fdb6a70
+          - os: ubuntu-latest
+            restic: '0.16.4'
+            restic_sha: 3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -63,6 +81,25 @@ jobs:
           echo "4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108  rclone.deb" | sha256sum -c -
           sudo dpkg -i rclone.deb
           rm rclone.deb
+      # Compatibility jobs: an official restic release binary, checksum-
+      # verified against its release SHA256SUMS, first on PATH (ahead of
+      # the apt package) for every later step.
+      - name: Pin restic ${{ matrix.restic }} (compatibility job)
+        if: matrix.restic
+        run: |
+          curl -fsSLo restic.bz2 "https://github.com/restic/restic/releases/download/v${{ matrix.restic }}/restic_${{ matrix.restic }}_linux_amd64.bz2"
+          echo "${{ matrix.restic_sha }}  restic.bz2" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/restic-pin"
+          bunzip2 -c restic.bz2 > "$RUNNER_TEMP/restic-pin/restic"
+          chmod +x "$RUNNER_TEMP/restic-pin/restic"
+          rm restic.bz2
+          echo "$RUNNER_TEMP/restic-pin" >> "$GITHUB_PATH"
+      - name: Engine under test (ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          command -v restic
+          restic version
+          if [ -n "${{ matrix.restic }}" ]; then restic version | grep -F "restic ${{ matrix.restic }} "; fi
       # The named-volume direct-capture proof needs the runner user to
       # traverse the docker-data directory (the daemon answers on its
       # socket; the filesystem is root-only by default — the first
