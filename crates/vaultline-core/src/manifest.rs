@@ -133,6 +133,7 @@ impl RepositoryManifest {
             restore_metadata: self.restore_metadata,
             incomplete: Vec::new(),
             completeness_unknown: true,
+            policy: self.policy,
         }
     }
 }

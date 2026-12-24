@@ -37,6 +37,126 @@ pub struct Application {
     /// Required by validation when the verification level is L6.
     #[serde(default)]
     pub rehearsal: Option<RehearsalTarget>,
+    /// The policy this value describes: `schedule`, `retention` and
+    /// `verification` above are that policy's. A loaded configuration
+    /// describes its default policy and holds every component; a
+    /// [`Application::policy_view`] holds only one policy's components.
+    #[serde(default = "default_policy_name")]
+    pub policy: String,
+    /// Every policy in declared order (config v2). Empty means a single
+    /// implicit policy named [`Application::policy`] (config v1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<Policy>,
+    /// Components assigned to a policy other than the default, keyed by
+    /// [`component_key`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub component_policies: std::collections::BTreeMap<String, String>,
+}
+
+/// The policy name of a v1 configuration and of 2.x snapshots.
+pub const DEFAULT_POLICY: &str = "default";
+
+pub fn default_policy_name() -> String {
+    DEFAULT_POLICY.to_string()
+}
+
+/// A named policy (config v2, D-4): when its components are backed up,
+/// how long their snapshots are kept, and how they are verified. Each
+/// policy's components are captured into their own snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Policy {
+    pub name: String,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    pub retention: RetentionPolicy,
+    pub verification: VerificationPolicy,
+}
+
+/// The key of a component in [`Application::component_policies`]:
+/// `source/<name>`, `database/<name>` or `volume/<name>`.
+pub fn component_key(kind: &str, name: &str) -> String {
+    format!("{kind}/{name}")
+}
+
+impl Application {
+    /// The policy names in run order: the default first, then the others
+    /// in declared order.
+    pub fn policy_names(&self) -> Vec<String> {
+        let mut names = vec![self.policy.clone()];
+        names.extend(
+            self.policies
+                .iter()
+                .map(|p| p.name.clone())
+                .filter(|n| *n != self.policy),
+        );
+        names
+    }
+
+    /// The policy a component belongs to.
+    pub fn policy_of(&self, kind: &str, name: &str) -> &str {
+        self.component_policies
+            .get(&component_key(kind, name))
+            .map(String::as_str)
+            .unwrap_or(&self.policy)
+    }
+
+    /// One policy's part of the application: its components, its
+    /// settings, and the restore steps that touch its components. A
+    /// `wait_healthy` step belongs to the default policy. `None` when the
+    /// policy does not exist.
+    pub fn policy_view(&self, name: &str) -> Option<Application> {
+        let mut view = self.clone();
+        if name != self.policy || !self.policies.is_empty() {
+            let policy = self.policies.iter().find(|p| p.name == name)?;
+            view.schedule = policy.schedule.clone();
+            view.retention = policy.retention;
+            view.verification = policy.verification.clone();
+        }
+        let is_default = name == self.policy;
+        view.policy = name.to_string();
+        view.sources
+            .retain(|s| self.policy_of("source", &s.name) == name);
+        view.databases
+            .retain(|d| self.policy_of("database", &d.name) == name);
+        view.volumes
+            .retain(|v| self.policy_of("volume", &v.name) == name);
+        view.restore.steps.retain(|step| match step {
+            RestoreStep::RestoreFiles { source, .. } => self.policy_of("source", source) == name,
+            RestoreStep::RestoreDatabase { database, .. } => {
+                self.policy_of("database", database) == name
+            }
+            RestoreStep::RestoreVolume { volume } => self.policy_of("volume", volume) == name,
+            RestoreStep::WaitHealthy { .. } => is_default,
+        });
+        view.policies.clear();
+        view.component_policies.clear();
+        Some(view)
+    }
+
+    /// The views to run: every policy, or the one named. A policy with no
+    /// components is skipped (validation refuses one in a v2 config).
+    pub fn policy_views(&self, only: Option<&str>) -> Result<Vec<Application>, String> {
+        if let Some(name) = only {
+            return self.policy_view(name).map(|v| vec![v]).ok_or_else(|| {
+                format!(
+                    "application \"{}\" has no policy \"{name}\" (its policies: {})",
+                    self.name,
+                    self.policy_names().join(", ")
+                )
+            });
+        }
+        Ok(self
+            .policy_names()
+            .iter()
+            .filter_map(|n| self.policy_view(n))
+            .filter(|v| !(v.sources.is_empty() && v.databases.is_empty() && v.volumes.is_empty()))
+            .collect())
+    }
+
+    /// Whether this configuration declares more than one policy.
+    pub fn has_policies(&self) -> bool {
+        self.policies.len() > 1
+    }
 }
 
 /// The scratch root for L6 rehearsals: the rehearsal restores into
@@ -413,6 +533,10 @@ pub struct BackupSnapshot {
     pub integrity: IntegrityInfo,
     /// What this snapshot can reconstruct (source and database names).
     pub restore_metadata: RestoreMetadata,
+    /// The policy whose components this snapshot holds. 2.x snapshots
+    /// have none recorded and belong to `default`.
+    #[serde(default = "default_policy_name")]
+    pub policy: String,
     /// Source items restic could not read (its exit 3: the snapshot exists
     /// but lacks them — audit H3). Empty for a complete backup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -551,6 +675,9 @@ mod tests {
                 }],
             },
             rehearsal: None,
+            policy: "default".to_string(),
+            policies: Vec::new(),
+            component_policies: Default::default(),
             restore: RestoreProcedure {
                 steps: vec![
                     RestoreStep::RestoreFiles {
@@ -655,6 +782,7 @@ mod tests {
             },
             incomplete: Vec::new(),
             completeness_unknown: false,
+            policy: "default".to_string(),
         };
         let json = serde_json::to_string(&snapshot).expect("serialize");
         let back: BackupSnapshot = serde_json::from_str(&json).expect("deserialize");

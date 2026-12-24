@@ -105,6 +105,16 @@ jobs:
           command -v restic
           restic version
           if [ -n "${{ matrix.restic }}" ]; then restic version | grep -F "restic ${{ matrix.restic }} "; fi
+      # The downgrade test (DECISIONS §5): the released 2.0.3 binary,
+      # checksum-pinned, must refuse what 3.0 writes.
+      - name: Pin Vaultline 2.0.3 (downgrade test)
+        if: runner.os == 'Linux' && !matrix.refusal_only
+        run: |
+          curl -fsSLo vaultline-2x "https://github.com/bloopdex/vaultline/releases/download/v2.0.3/vaultline-2.0.3-x86_64-unknown-linux-musl"
+          echo "1d0b5d88fe6aa554b12ca13b2c4d81c213b4e20d7f13d225dbe9eb5cd2df8fa7  vaultline-2x" | sha256sum -c -
+          chmod +x vaultline-2x
+          mv vaultline-2x "$RUNNER_TEMP/vaultline-2x"
+          echo "VAULTLINE_2X_BIN=$RUNNER_TEMP/vaultline-2x" >> "$GITHUB_ENV"
       # The named-volume direct-capture proof needs the runner user to
       # traverse the docker-data directory (the daemon answers on its
       # socket; the filesystem is root-only by default — the first

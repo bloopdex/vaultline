@@ -42,6 +42,11 @@ pub struct BackupRunArgs {
     /// Machine-readable result on stdout (exit code unchanged).
     #[arg(long)]
     pub json: bool,
+
+    /// Back up only this policy's components (default: every policy,
+    /// one snapshot each).
+    #[arg(long)]
+    pub policy: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -820,14 +825,91 @@ pub fn scoped_excludes(paths: &[String], patterns: &[String]) -> Vec<String> {
 
 pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let app = config::load(&args.config)?;
+    let views = policy_views(&app, args.policy.as_deref())?;
 
     let state_dir = state_dir()?;
     let _lock = state_lock(&state_dir)?;
+    if let [view] = views.as_slice() {
+        let mut doc = None;
+        let result = backup_group(view, &state_dir, args.json, &mut doc);
+        if let (true, Some(doc)) = (args.json, doc) {
+            crate::output::json(doc);
+        }
+        return result;
+    }
+
+    // One snapshot per policy group (D-4). A failed group does not stop
+    // the others; the run is then partial.
+    let mut snapshots = Vec::new();
+    let mut failed = Vec::new();
+    let mut first_error = None;
+    for view in &views {
+        let mut doc = None;
+        let result = backup_group(view, &state_dir, args.json, &mut doc);
+        snapshots.extend(doc);
+        if let Err(e) = result {
+            warn!(policy = view.policy, error = %e, "policy group failed");
+            failed.push(serde_json::json!({
+                "policy": view.policy,
+                "category": e.category().as_str(),
+                "message": e.to_string(),
+            }));
+            first_error.get_or_insert(e);
+        }
+    }
+    if args.json {
+        crate::output::json(serde_json::json!({ "snapshots": snapshots, "failed": failed }));
+    }
+    match first_error {
+        None => Ok(()),
+        Some(e) if snapshots.is_empty() => Err(e),
+        Some(_) => Err(VaultlineError::categorized(
+            ErrorKind::Operational,
+            vaultline_core::error::Category::Partial,
+            format!(
+                "{} of {} policy group(s) did not complete: {}",
+                failed.len(),
+                views.len(),
+                failed
+                    .iter()
+                    .map(|f| format!(
+                        "{} ({})",
+                        f["policy"].as_str().unwrap_or("?"),
+                        f["message"].as_str().unwrap_or("?")
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        )),
+    }
+}
+
+/// The policy views a command runs over: every policy, or the one named
+/// (an unknown name is a usage error).
+pub fn policy_views(app: &Application, only: Option<&str>) -> Result<Vec<Application>> {
+    app.policy_views(only).map_err(|message| {
+        VaultlineError::categorized(
+            ErrorKind::Usage,
+            vaultline_core::error::Category::Usage,
+            message,
+        )
+    })
+}
+
+/// Back up one policy group into one snapshot. `doc` receives the JSON
+/// record once a snapshot is recorded, even when the result is an error
+/// (an incomplete backup is still a snapshot).
+fn backup_group(
+    app: &Application,
+    state_dir: &Path,
+    json: bool,
+    doc: &mut Option<serde_json::Value>,
+) -> Result<()> {
     let restic = Restic::locate()?;
-    let password = resolve_password(&app)?;
-    let repo = repo_url(&app)?;
-    let extra_envs = storage_envs(&app)?;
-    let storage_opts = restic_storage_opts(&app)?;
+    let password = resolve_password(app)?;
+    let repo = repo_url(app)?;
+    let extra_envs = storage_envs(app)?;
+    let storage_opts = restic_storage_opts(app)?;
     // The id is fixed before capture: the in-snapshot manifest and the
     // `vl-id` tag carry it (DECISIONS §2).
     let started_at = Utc::now();
@@ -1039,7 +1121,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         vaultline_version: env!("CARGO_PKG_VERSION").to_string(),
         id: snapshot_id.clone(),
         application: app.name.clone(),
-        policy: "default".to_string(),
+        policy: app.policy.clone(),
         started_at,
         source_manifest: source_manifest.clone(),
         database_metadata: database_metadata.clone(),
@@ -1056,7 +1138,12 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
             .to_string(),
     );
     backup_paths.push(manifest_stage.path().to_path_buf());
-    let tags = snapshot_tags(&app.name, &snapshot_id, "default", &manifest_snapshot_path);
+    let tags = snapshot_tags(
+        &app.name,
+        &snapshot_id,
+        &app.policy,
+        &manifest_snapshot_path,
+    );
 
     let started = Instant::now();
     restic.init_if_needed(&repo, &password, &extra_envs, &storage_opts)?;
@@ -1149,6 +1236,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
         restore_metadata,
         incomplete: summary.unreadable.clone(),
         completeness_unknown: false,
+        policy: app.policy.clone(),
     };
 
     let mut state = State::load(&state_path)?;
@@ -1169,16 +1257,20 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     } else {
         "backup INCOMPLETE"
     };
-    if args.json {
-        let mut doc = serde_json::to_value(&snapshot).expect("snapshot serializes");
-        doc["manifest"] = serde_json::json!({
-            "path": manifest_snapshot_path,
-            "verified": manifest_problem.is_none(),
-        });
-        crate::output::json(doc);
-    } else {
+    let mut record = serde_json::to_value(&snapshot).expect("snapshot serializes");
+    record["manifest"] = serde_json::json!({
+        "path": manifest_snapshot_path,
+        "verified": manifest_problem.is_none(),
+    });
+    *doc = Some(record);
+    if !json {
+        let policy = if snapshot.policy == vaultline_core::model::DEFAULT_POLICY {
+            String::new()
+        } else {
+            format!("policy {}, ", snapshot.policy)
+        };
         println!(
-            "{verdict}: {} (engine snapshot {}, verification L{}, {} files, {} bytes)",
+            "{verdict}: {} ({policy}engine snapshot {}, verification L{}, {} files, {} bytes)",
             snapshot.id,
             snapshot.engine_snapshot.snapshot_id,
             highest_level.to_number(),
@@ -1307,6 +1399,9 @@ mod tests {
                 app_checks: Vec::new(),
             },
             rehearsal: None,
+            policy: "default".to_string(),
+            policies: Vec::new(),
+            component_policies: Default::default(),
             restore: vaultline_core::model::RestoreProcedure {
                 steps: Vec::new(),
                 path_map: Vec::new(),

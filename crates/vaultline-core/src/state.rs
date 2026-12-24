@@ -56,6 +56,9 @@ pub struct Operations {
     /// When the verification schedule last ran (the `schedule run`
     /// executor's bookkeeping — manual `backup verify` does not count).
     pub last_verify_at: Option<DateTime<Utc>>,
+    /// The same, for policies other than `default` (D-4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_verify_by_policy: BTreeMap<String, DateTime<Utc>>,
     /// When a prune last executed (dry-runs do not count).
     pub last_prune_at: Option<DateTime<Utc>>,
     /// The applied prune outcomes, oldest first.
@@ -87,6 +90,24 @@ fn reclaimed_by_default() -> bool {
 }
 
 impl Operations {
+    /// When `policy`'s verification schedule last ran. The `default`
+    /// policy keeps the 2.x field.
+    pub fn last_verify(&self, policy: &str) -> Option<DateTime<Utc>> {
+        if policy == crate::model::DEFAULT_POLICY {
+            self.last_verify_at
+        } else {
+            self.last_verify_by_policy.get(policy).copied()
+        }
+    }
+
+    pub fn set_last_verify(&mut self, policy: &str, at: DateTime<Utc>) {
+        if policy == crate::model::DEFAULT_POLICY {
+            self.last_verify_at = Some(at);
+        } else {
+            self.last_verify_by_policy.insert(policy.to_string(), at);
+        }
+    }
+
     /// Whether an earlier applied prune forgot snapshots but did not finish
     /// reclaiming their space.
     pub fn reclaim_pending(&self) -> bool {
@@ -464,6 +485,7 @@ mod tests {
             },
             incomplete: Vec::new(),
             completeness_unknown: false,
+            policy: "default".to_string(),
         }
     }
 

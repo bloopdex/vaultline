@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 1 done (PR #13, `412fd71`). Phase 2 (manifests and reconstruction) in review on `feat/3.0-phase2`.
+- **Phase:** 2 done (PR #14, `d3bf7e2`). Phase 3 is split in two PRs: 3a (config v2, policies, `config migrate`) in review on `feat/3.0-phase3`; 3b (JSON Lines history, state v2) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,61 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-24 — Phase 3a: config version 2, named policies, migration
+
+- **Config v2** (`config.rs`): `version` (absent = 1; ≥ 3 refused),
+  `policies`, `default_policy`, and `policy:` on every component kind.
+  Each policy is validated with its own path. v1 is read as one policy
+  `default`; `load` warns once per run (`v1_warning`).
+  - Policies are a **list** with `name`, not the design's map: a list
+    keeps the declared run order, and it matches how sources are
+    declared.
+  - Policy names follow the application-name rule (they go into tags,
+    unit names and file names).
+- **Model** (`model.rs`): `Policy`, `Application::{policy, policies,
+  component_policies}`, `policy_view` / `policy_views`. A view is an
+  ordinary `Application` with one group's components, so backup,
+  verify and restore run unchanged on it. `BackupSnapshot.policy`
+  (serde default `default`).
+- **Commands:** `backup run` (one snapshot per group; partial on a
+  failed group), `--policy` on run/verify/inspect/restore, `latest`
+  needs `--policy` with several policies (`select_for`),
+  `plan_by_policy` for prune and status, per-policy `schedule run`
+  (verify bookkeeping in `Operations::last_verify_by_policy`; `default`
+  keeps the 2.x field), per-policy timers.
+- **`config migrate`** (`config::migrate`, `migrate.rs`): generated via
+  noyalib's ordered `Mapping`, checked lossless by comparing the loaded
+  `Application`s, LCS line diff, `.v1.bak` + atomic replace + reload.
+- **`init` writes version 2.** The 2.0.3 `init` output for every
+  backend is committed as fixtures (`tests/fixtures/config-v1/`,
+  generated with the released 2.0.3 binary).
+- **Bug found by a new test, fixed:** `config migrate --write` failed on
+  Windows syncing the `.v1.bak` copy (a read-only handle cannot be
+  flushed there). Caught by
+  `config_migrate_write_keeps_the_original_and_never_overwrites_a_backup`.
+- **Tests:** 13 config units (policies, versions, migration round trip,
+  tricky scalars, invalid input), 2 retention units (the v1/v2 golden
+  over 900 snapshots, per-policy plans), the template golden, 2
+  `migrate.rs` units, and `tests/policies.rs` (12 integration tests,
+  real restic: groups, `--policy`, partial run, prune preview equals
+  apply, `latest` selection and restore of one group, `schedule run`,
+  timers, `config migrate` preview/check/write, the v1 warning, and
+  `v2_config_is_refused_by_the_2x_parser`, run in Linux CI with the
+  checksum-pinned 2.0.3 binary and once locally with the Windows
+  2.0.3 binary).
+- **Local result** (Windows, restic 0.20.0, `VAULTLINE_TEST_REQUIRE=1`):
+  336 passed, 1 failed (`malicious_symlink_does_not_escape`, no symlink
+  privilege here; CI runs it), 17 ignored (15 Docker, the 0.16.4
+  refusal test, the 2.x downgrade test).
+- **Not yet / decided:**
+  - `status` still reports the default policy's schedules; per-policy
+    health is Phase 5;
+  - restore of several groups at one point in time is not built (one
+    policy per restore; documented in policies.md);
+  - the migration golden covers the four `init` templates and the core
+    fixtures, not every inline config in the integration suites, which
+    keep exercising the v1 path instead.
 
 ### 2026-12-24 — Phase 2: the self-describing repository
 

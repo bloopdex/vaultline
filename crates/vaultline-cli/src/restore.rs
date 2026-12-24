@@ -82,6 +82,11 @@ pub struct RestoreArgs {
     /// these override the configuration.
     #[arg(long = "path-map", value_parser = parse_path_map)]
     pub path_map: Vec<(String, String)>,
+
+    /// The policy whose snapshot `latest` means. Required for `latest`
+    /// when the configuration declares more than one policy.
+    #[arg(long)]
+    pub policy: Option<String>,
 }
 
 /// Parse one `from=to` path-map entry (neither half may be empty).
@@ -134,6 +139,11 @@ pub struct BackupVerifyArgs {
     /// Machine-readable output on stdout.
     #[arg(long)]
     pub json: bool,
+
+    /// The policy whose snapshot `latest` means. Required for `latest`
+    /// when the configuration declares more than one policy.
+    #[arg(long)]
+    pub policy: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -147,14 +157,68 @@ pub struct BackupInspectArgs {
     /// Machine-readable output on stdout.
     #[arg(long)]
     pub json: bool,
+
+    /// The policy whose snapshot `latest` means. Required for `latest`
+    /// when the configuration declares more than one policy.
+    #[arg(long)]
+    pub policy: Option<String>,
+}
+
+/// Select a snapshot and the policy view it belongs to (D-4): the
+/// snapshot's own policy decides the components, the restore steps and
+/// the verification settings. `latest` needs `--policy` when the
+/// configuration declares several policies.
+pub fn select_for(
+    state: &State,
+    app: &Application,
+    selector: &str,
+    policy: Option<&str>,
+) -> Result<(BackupSnapshot, Application)> {
+    if let Some(name) = policy {
+        crate::backup::policy_views(app, Some(name))?;
+    } else if selector == "latest" && app.has_policies() {
+        return Err(VaultlineError::new(
+            ErrorKind::Usage,
+            format!(
+                "\"latest\" is ambiguous: {} has several policies ({}); name one with --policy",
+                app.name,
+                app.policy_names().join(", ")
+            ),
+        ));
+    }
+    let snapshot = select_snapshot(state, &app.name, selector, policy)?.clone();
+    if let Some(name) = policy
+        && snapshot.policy != name
+    {
+        return Err(VaultlineError::new(
+            ErrorKind::Usage,
+            format!(
+                "snapshot {} belongs to policy \"{}\", not \"{name}\"",
+                snapshot.id, snapshot.policy
+            ),
+        ));
+    }
+    let view = app.policy_view(&snapshot.policy).ok_or_else(|| {
+        VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "snapshot {} belongs to policy \"{}\", which the configuration no longer declares (its policies: {}). Restore it with `vaultline restore --from-engine`, or declare the policy again",
+                snapshot.id,
+                snapshot.policy,
+                app.policy_names().join(", ")
+            ),
+        )
+    })?;
+    Ok((snapshot, view))
 }
 
 /// Select a snapshot from the state: full id, unique id prefix, or
-/// "latest" (the most recent record).
+/// "latest" (the most recent record, of `policy` when given).
 pub fn select_snapshot<'a>(
     state: &'a State,
     app_name: &str,
     selector: &str,
+    policy: Option<&str>,
 ) -> Result<&'a BackupSnapshot> {
     let snapshots = state
         .applications
@@ -168,7 +232,19 @@ pub fn select_snapshot<'a>(
         ));
     }
     if selector == "latest" {
-        return Ok(snapshots.last().expect("non-empty"));
+        return snapshots
+            .iter()
+            .rev()
+            .find(|s| policy.is_none_or(|p| s.policy == p))
+            .ok_or_else(|| {
+                VaultlineError::new(
+                    ErrorKind::Operational,
+                    format!(
+                        "no snapshots recorded for {app_name} under policy \"{}\"",
+                        policy.unwrap_or_default()
+                    ),
+                )
+            });
     }
     let matches: Vec<&BackupSnapshot> = snapshots
         .iter()
@@ -681,7 +757,8 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         return run_engine_recovery(&app, &args);
     }
     let state = State::load(&crate::backup::state_dir()?.join("state.json"))?;
-    let snapshot = select_snapshot(&state, &app.name, &args.snapshot)?;
+    let (snapshot, app) = select_for(&state, &app, &args.snapshot, args.policy.as_deref())?;
+    let snapshot = &snapshot;
     // The cross-platform path map: configuration entries first, CLI
     // entries appended (ties go to the later entry — the CLI).
     let mut path_map: Vec<(String, String)> = app
@@ -1883,7 +1960,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
     let state_path = state_dir.join("state.json");
     let _lock = crate::backup::state_lock(&state_dir)?;
     let mut state = State::load(&state_path)?;
-    let snapshot = select_snapshot(&state, &app.name, &args.snapshot)?.clone();
+    let (snapshot, app) = select_for(&state, &app, &args.snapshot, args.policy.as_deref())?;
 
     let restic = Restic::locate()?;
     let password = resolve_password(&app)?;
@@ -2110,7 +2187,8 @@ fn record_reached(
 pub fn run_inspect(args: BackupInspectArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     let state = State::load(&crate::backup::state_dir()?.join("state.json"))?;
-    let snapshot = select_snapshot(&state, &app.name, &args.snapshot)?;
+    let (snapshot, _) = select_for(&state, &app, &args.snapshot, args.policy.as_deref())?;
+    let snapshot = &snapshot;
     if args.json {
         crate::output::json(serde_json::to_value(snapshot).expect("snapshot serializes"));
     } else {
@@ -2592,38 +2670,39 @@ mod tests {
             },
             incomplete: Vec::new(),
             completeness_unknown: false,
+            policy: "default".to_string(),
         };
         state.record_snapshot("thornwa", snap("thornwa-111"));
         state.record_snapshot("thornwa", snap("thornwa-222"));
 
         assert_eq!(
-            select_snapshot(&state, "thornwa", "latest")
+            select_snapshot(&state, "thornwa", "latest", None)
                 .expect("latest")
                 .id,
             "thornwa-222"
         );
         assert_eq!(
-            select_snapshot(&state, "thornwa", "thornwa-111")
+            select_snapshot(&state, "thornwa", "thornwa-111", None)
                 .expect("full")
                 .id,
             "thornwa-111"
         );
         assert_eq!(
-            select_snapshot(&state, "thornwa", "thornwa-2")
+            select_snapshot(&state, "thornwa", "thornwa-2", None)
                 .expect("prefix")
                 .id,
             "thornwa-222"
         );
         assert!(
-            select_snapshot(&state, "thornwa", "thornwa-").is_err(),
+            select_snapshot(&state, "thornwa", "thornwa-", None).is_err(),
             "ambiguous"
         );
         assert!(
-            select_snapshot(&state, "thornwa", "nope").is_err(),
+            select_snapshot(&state, "thornwa", "nope", None).is_err(),
             "not found"
         );
         assert!(
-            select_snapshot(&state, "other", "latest").is_err(),
+            select_snapshot(&state, "other", "latest", None).is_err(),
             "no app"
         );
     }

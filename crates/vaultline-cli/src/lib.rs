@@ -8,6 +8,7 @@ pub mod database;
 pub mod engine;
 pub mod logging;
 pub mod metrics;
+pub mod migrate;
 pub mod ops;
 pub mod output;
 pub mod prune;
@@ -59,5 +60,6 @@ fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {
         cli::Command::Timer(args) => timer::run_timer(args),
         cli::Command::Version(args) => cli::run_version(args),
         cli::Command::State(args) => rebuild::run_state(args),
+        cli::Command::Config(args) => migrate::run_config(args),
     }
 }

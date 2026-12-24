@@ -6,6 +6,8 @@
 vaultline init          write a commented YAML configuration template for a
                         storage backend (local, s3, sftp, or ftp)
 vaultline validate      check a vaultline.yml and report every problem
+vaultline config validate the same as `vaultline validate`
+vaultline config migrate convert a version 1 (2.x) configuration to version 2
 vaultline backup run    execute the recovery definition (restic, local/s3/sftp/ftp)
 vaultline backup list   list the snapshots recorded for this application
 vaultline backup verify prove a snapshot against the policy (L3–L6, the
@@ -78,20 +80,51 @@ The `--json` payload:
 
 ```json
 { "valid": true,
+  "config_version": 2,
   "application": "thornwa",
   "warnings": ["..."],
   "summary": { "sources": 2, "databases": 1, "volumes": 1,
                "verification_level": 3, "storage": "local",
-               "restore_steps": 3 } }
+               "restore_steps": 3, "policies": ["nightly", "hourly"] } }
 ```
 
 Invalid configurations carry `"valid": false` and an `errors` array of
-`{ "path", "message" }` objects; the exit code is still 2.
+`{ "path", "message" }` objects; the exit code is still 2. A version 1
+file validates and prints a warning on stderr naming
+`vaultline config migrate` (the JSON `config_version` is 1).
+
+### `vaultline config migrate`
+
+```
+vaultline config migrate [--config <path>] [--check | --write] [--json]
+```
+
+Converts a version 1 (2.x) configuration to version 2: the top-level
+`schedule`, `retention` and `verification` become one policy named
+`default`, and `version: 2` is added. The conversion is checked to load
+to exactly the same application, or it is refused.
+
+- Without a flag: prints the line diff and the version 2 document, and
+  writes nothing. The document is generated, so comments are not
+  carried over; stderr says so.
+- `--check`: exit 0 when the migration is lossless, 2 when the file is
+  invalid or the migration is not. Writes nothing.
+- `--write`: refuses when `<file>.v1.bak` already exists (exit 2, the
+  file untouched). Otherwise copies the original to `<file>.v1.bak`,
+  writes the new document to a temporary file in the same directory,
+  syncs it, renames it over the original (keeping its permissions), and
+  loads the result. If that fails, the original is copied back.
+- A version 2 file: "already version 2", exit 0, nothing written.
+
+The `--json` document (`vaultline.config-migrate/1`): `from_version`,
+`to_version`, `lossless`, `changed`, `document`, `diff` (the changed
+lines, `- ` and `+ `), `written` and `backup` (the `.v1.bak` path when
+written). See the [migration guide](migration-3.0.md).
 
 ### `vaultline backup run`
 
 ```
-vaultline backup run [--config <path>] [--json]
+vaultline backup run [--config <path>] [--policy <name>] [--json]
 ```
 
 Executes the definition: runs each file source's quiesce rule (if
@@ -113,8 +146,19 @@ When restic could not read some source files (its exit 3), the
 snapshot it made is still recorded — marked `incomplete` with the
 unreadable items in the state file — but the run prints
 `backup INCOMPLETE`, emits the `backup_unreadable_items` metric, and
-exits 1 naming the first unreadable item. Fix the access problem and
-back up again.
+exits 3 (`partial`) naming the first unreadable item. Fix the access
+problem and back up again.
+
+**Policies** ([policies.md](policies.md)). Each policy's components
+are captured into their own snapshot, tagged `vl-policy=<name>`, in
+policy order (the default first). `--policy <name>` backs up only that
+policy (an unknown name exits 2). With one policy, or `--policy`, the
+`--json` document is the snapshot record, as before. With several, it
+is `{"snapshots": [<record>...], "failed": [{"policy", "category",
+"message"}...]}`. A failing group does not stop the others: the run
+exits 3 (`partial`) naming the failed groups when at least one
+snapshot was recorded, and with the first failure's own code when none
+was.
 
 The state directory is `VAULTLINE_STATE_DIR`, else the platform data
 directory (`~/.local/state/vaultline` on Linux). A lockfile refuses
@@ -135,7 +179,7 @@ verification level reached, and what each snapshot can reconstruct.
 ### `vaultline backup verify`
 
 ```
-vaultline backup verify <snapshot> [--config <path>] [--json]
+vaultline backup verify <snapshot> [--config <path>] [--policy <name>] [--json]
 ```
 
 Proves a snapshot against the definition's verification policy and
@@ -158,21 +202,34 @@ list` shows it):
 
 `<snapshot>` is the full id, a unique prefix, or `latest`. The
 definition must declare `application.rehearsal.target` when the policy
-level is L6.
+level is L6. The level and app checks are those of the snapshot's
+policy.
+
+`--policy <name>` chooses the policy whose newest snapshot `latest`
+means. With several [policies](policies.md), `latest` without
+`--policy` is a usage error (exit 2) naming the policies. A snapshot
+named by id is handled with its own policy's components and settings;
+`--policy` with an id from another policy is refused.
 
 ### `vaultline backup inspect`
 
 ```
-vaultline backup inspect <snapshot> [--config <path>] [--json]
+vaultline backup inspect <snapshot> [--config <path>] [--policy <name>] [--json]
 ```
 
 Prints the snapshot's full record (manifest, database metadata, engine
-reference, integrity, reconstructs).
+reference, integrity, reconstructs, policy).
+
+`--policy <name>` chooses the policy whose newest snapshot `latest`
+means. With several [policies](policies.md), `latest` without
+`--policy` is a usage error (exit 2) naming the policies. A snapshot
+named by id is handled with its own policy's components and settings;
+`--policy` with an id from another policy is refused.
 
 ### `vaultline restore`
 
 ```
-vaultline restore <snapshot> [--config <path>] [--target DIR] [--dry-run] [--verify] [--json] [--path-map from=to]...
+vaultline restore <snapshot> [--config <path>] [--policy <name>] [--target DIR] [--dry-run] [--verify] [--json] [--path-map from=to]...
 vaultline restore latest --from-engine [--target DIR] [--dry-run]
 ```
 
@@ -224,15 +281,19 @@ record (back up the state directory).
 
 ### App checks (ADR-006)
 
-Declared per definition:
+Declared per policy (in a version 1 file, under
+`application.verification`):
 
 ```yaml
 application:
-  verification:
-    app_checks:
-      - name: pg-integrity
-        command: psql
-        args: ["-c", "SELECT 1"]
+  policies:
+    - name: default
+      verification:
+        level: 6
+        app_checks:
+          - name: pg-integrity
+            command: psql
+            args: ["-c", "SELECT 1"]
 ```
 
 Shell-free argv: `command` is a path or tool name, `args` are argv —
@@ -411,6 +472,15 @@ newest snapshot timestamp (backups) and `operations.last_verify_at`
 verification attempt time is recorded before the run — a failing
 verification does not hot-loop on every invocation.
 
+With several [policies](policies.md), each policy is due on its own
+schedules and anchors (its newest snapshot; its own last verification
+run), and the policies run one after another in policy order. Each due
+job runs with `--policy <name>`. The `--json` document is then
+`{"policies": [{"policy", "ran", "explanation", "jobs"}...]}`; with one
+policy it is `{"ran", "explanation", "jobs"}`, as before. A failing
+policy does not stop the others: the run exits 3 when some policies
+failed and others did not.
+
 ### `vaultline doctor` / `vaultline status`
 
 ```
@@ -436,8 +506,8 @@ vaultline timer install [--config <path>] [--now]
 `generate` writes the unit files (any platform; default output
 directory `./vaultline-systemd`, regeneration overwrites — they are
 derived artifacts): one service+timer pair per declared schedule —
-`vaultline-<app>.timer` runs `backup run` from `application.schedule`,
-`vaultline-<app>-verify.timer` runs `backup verify latest` from
+`vaultline-<app>.timer` runs `backup run` from the policy's `schedule`,
+`vaultline-<app>-verify.timer` runs `backup verify latest` from its
 `verification.schedule` — each with the cron translated to
 `OnCalendar` (with an explicit `UTC` zone — the same instant
 `schedule run` uses) and `Persistent=true` (a run missed while the host
@@ -449,6 +519,12 @@ variable names that file must define (docs/vps.md §7). A definition with no sch
 and errors. A schedule the cron engine accepts but OnCalendar cannot
 express is refused with a clear error (validation warns about it up
 front).
+
+With several [policies](policies.md), each policy gets its own pair,
+`vaultline-<app>-<policy>.timer` and `vaultline-<app>-<policy>-verify.timer`,
+running the job with `--policy <policy>`. Two policies whose unit names
+would collide (a policy named `x-verify` next to one named `x`) are
+refused; rename one.
 
 `install` writes the units into `/etc/systemd/system`, daemon-reloads,
 and enables the timers — Linux only, and it never starts them; start

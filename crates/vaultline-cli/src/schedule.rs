@@ -89,32 +89,92 @@ fn next_at(schedule: Option<&str>, anchor: Option<DateTime<Utc>>) -> String {
     }
 }
 
-/// The most recent backup time: the newest recorded snapshot timestamp.
-fn last_backup_at(state: &State, app_name: &str) -> Option<DateTime<Utc>> {
-    state
-        .applications
-        .get(app_name)
-        .and_then(|app_state| app_state.snapshots.iter().map(|s| s.timestamp).max())
+/// The most recent backup time of one policy: its newest recorded
+/// snapshot timestamp.
+fn last_backup_at(state: &State, app_name: &str, policy: &str) -> Option<DateTime<Utc>> {
+    state.applications.get(app_name).and_then(|app_state| {
+        app_state
+            .snapshots
+            .iter()
+            .filter(|s| s.policy == policy)
+            .map(|s| s.timestamp)
+            .max()
+    })
 }
 
 pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
     let app = config::load(&args.config)?;
+    let views = crate::backup::policy_views(&app, None)?;
     let state_dir = state_dir()?;
-    let state_path = state_dir.join("state.json");
     let now = Utc::now();
+    if let [view] = views.as_slice() {
+        let mut doc = serde_json::Map::new();
+        let result = run_policy(&args, view, None, &state_dir, now, &mut doc);
+        if args.json {
+            crate::output::json(serde_json::Value::Object(doc));
+        }
+        result?;
+        metrics::emit_u64("schedule_runs", 1);
+        return Ok(());
+    }
+
+    // Several policies (D-4): each is due on its own schedule. They run
+    // sequentially in policy order; one failing does not stop the others.
+    let mut docs = Vec::new();
+    let mut failed = Vec::new();
+    let mut first_error = None;
+    for view in &views {
+        let mut doc = serde_json::Map::new();
+        doc.insert("policy".into(), view.policy.clone().into());
+        let result = run_policy(&args, view, Some(&view.policy), &state_dir, now, &mut doc);
+        docs.push(serde_json::Value::Object(doc));
+        if let Err(e) = result {
+            failed.push(format!("{} ({e})", view.policy));
+            first_error.get_or_insert(e);
+        }
+    }
+    if args.json {
+        crate::output::json(serde_json::json!({ "policies": docs }));
+    }
+    metrics::emit_u64("schedule_runs", 1);
+    match first_error {
+        None => Ok(()),
+        Some(e) if failed.len() == views.len() => Err(e),
+        Some(_) => Err(VaultlineError::categorized(
+            ErrorKind::Operational,
+            vaultline_core::error::Category::Partial,
+            format!(
+                "{} of {} policies failed: {}",
+                failed.len(),
+                views.len(),
+                failed.join("; ")
+            ),
+        )),
+    }
+}
+
+/// Run what one policy's schedules make due. `policy` is passed to the
+/// jobs when the configuration has several policies. `doc` receives
+/// `ran`, `explanation` and `jobs`.
+fn run_policy(
+    args: &ScheduleRunArgs,
+    app: &vaultline_core::model::Application,
+    policy: Option<&String>,
+    state_dir: &std::path::Path,
+    now: DateTime<Utc>,
+    doc: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    let state_path = state_dir.join("state.json");
 
     // The due computation is read-only (no lock); the jobs it launches
     // acquire the state lock themselves.
     let state = State::load(&state_path)?;
-    let has_snapshots = state
-        .applications
-        .get(&app.name)
-        .is_some_and(|app_state| !app_state.snapshots.is_empty());
-    let last_backup = last_backup_at(&state, &app.name);
+    let last_backup = last_backup_at(&state, &app.name, &app.policy);
+    let has_snapshots = last_backup.is_some();
     let last_verify = state
         .applications
         .get(&app.name)
-        .and_then(|app_state| app_state.operations.last_verify_at);
+        .and_then(|app_state| app_state.operations.last_verify(&app.policy));
 
     let backup_due = due_for(app.schedule.as_deref(), last_backup, now)?;
     let verify_due =
@@ -135,21 +195,35 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
             "has_snapshots": has_snapshots,
         },
     });
+    // Progress lines go to stderr in --json mode: stdout is one document.
+    let say = |line: String| {
+        if args.json {
+            eprintln!("{line}")
+        } else {
+            println!("{line}")
+        }
+    };
+    let label = policy.map(|p| format!("policy {p}: ")).unwrap_or_default();
+    let mut ran: Vec<&str> = Vec::new();
+    let mut nested = serde_json::Map::new();
+    let mut record = |ran: &[&str], nested: &serde_json::Map<String, serde_json::Value>| {
+        doc.insert("ran".into(), serde_json::json!(ran));
+        doc.insert("explanation".into(), explanation.clone());
+        if !ran.is_empty() {
+            doc.insert("jobs".into(), serde_json::Value::Object(nested.clone()));
+        }
+    };
 
     if !backup_due && !verify_due {
-        if args.json {
-            crate::output::json(serde_json::json!({
-                "ran": [],
-                "explanation": explanation,
-            }));
-        } else {
-            println!("nothing due — no jobs ran");
+        record(&ran, &nested);
+        if !args.json {
+            println!("{label}nothing due — no jobs ran");
             println!(
-                "backup: {}",
+                "{label}backup: {}",
                 explanation["backup"]["next"].as_str().expect("string")
             );
             println!(
-                "verification: {}",
+                "{label}verification: {}",
                 explanation["verification"]["next"]
                     .as_str()
                     .expect("string")
@@ -159,19 +233,9 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
     }
 
     let backup_ran = backup_due;
-    let mut ran = Vec::new();
-    let mut nested = serde_json::Map::new();
     if backup_due {
-        // Progress lines go to stderr in --json mode: stdout is one document.
-        let say = |line: String| {
-            if args.json {
-                eprintln!("{line}")
-            } else {
-                println!("{line}")
-            }
-        };
         say(format!(
-            "backup due (schedule \"{}\", last ran {}) — running",
+            "{label}backup due (schedule \"{}\", last ran {}) — running",
             app.schedule.as_deref().unwrap_or("?"),
             last_backup
                 .map(|t| t.to_rfc3339())
@@ -181,15 +245,12 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
         let result = crate::backup::run_backup(crate::backup::BackupRunArgs {
             config: args.config.clone(),
             json: args.json,
+            policy: policy.cloned(),
         });
-        if let Some(doc) = crate::output::take() {
-            nested.insert("backup".into(), doc);
+        if let Some(job) = crate::output::take() {
+            nested.insert("backup".into(), job);
         }
-        if args.json {
-            crate::output::json(serde_json::json!({
-                "ran": ran, "explanation": explanation, "jobs": nested,
-            }));
-        }
+        record(&ran, &nested);
         result?;
         metrics::emit_u64("schedule_backups_due_run", 1);
     }
@@ -200,51 +261,37 @@ pub fn run_schedule(args: ScheduleRunArgs) -> Result<()> {
         // Record the attempt first — a failing verification must not
         // hot-loop on every invocation until the next occurrence.
         {
-            let _lock = crate::backup::state_lock(&state_dir)?;
+            let _lock = crate::backup::state_lock(state_dir)?;
             let mut state = State::load(&state_path)?;
             state
                 .applications
                 .entry(app.name.clone())
                 .or_default()
                 .operations
-                .last_verify_at = Some(now);
+                .set_last_verify(&app.policy, now);
             state.save(&state_path)?;
         }
-        let line = format!(
-            "verification due (schedule \"{}\", last ran {}) — verifying latest",
+        say(format!(
+            "{label}verification due (schedule \"{}\", last ran {}) — verifying latest",
             app.verification.schedule.as_deref().unwrap_or("?"),
             last_verify
                 .map(|t| t.to_rfc3339())
                 .unwrap_or_else(|| "never".to_string())
-        );
-        if args.json {
-            eprintln!("{line}");
-        } else {
-            println!("{line}");
-        }
+        ));
         ran.push("verification");
         let result = crate::restore::run_verify(crate::restore::BackupVerifyArgs {
             config: args.config.clone(),
             snapshot: "latest".to_string(),
             json: args.json,
+            policy: policy.cloned(),
         });
-        if let Some(doc) = crate::output::take() {
-            nested.insert("verification".into(), doc);
+        if let Some(job) = crate::output::take() {
+            nested.insert("verification".into(), job);
         }
-        if args.json {
-            crate::output::json(serde_json::json!({
-                "ran": ran, "explanation": explanation, "jobs": nested,
-            }));
-        }
+        record(&ran, &nested);
         result?;
         metrics::emit_u64("schedule_verifications_due_run", 1);
-    } else if args.json {
-        crate::output::json(serde_json::json!({
-            "ran": ran, "explanation": explanation, "jobs": nested,
-        }));
     }
-
-    metrics::emit_u64("schedule_runs", 1);
     Ok(())
 }
 

@@ -70,11 +70,10 @@ const HEADER: &str = r#"# vaultline.yml — one Application Recovery Definition.
 /// The shared body up to the storage block: the application identity, one
 /// files source, and commented examples for databases and volumes.
 const BODY: &str = r#"
+version: 2                     # the configuration format (Vaultline 3)
 application:
   name: "{name}"
   description: "What this application is"
-  # schedule: "30 2 * * *"     # backup schedule: 5-field cron (minute hour
-  #                               day-of-month month day-of-week)
 
   # Sources: files, git remotes, and config references.
   # A config reference is RECORDED but never copied — secrets stay where
@@ -117,30 +116,46 @@ application:
   # pulls the declared image (default "alpine") on first use.
 "#;
 
-/// The shared tail after the storage block: retention, verification, and
-/// the ordered restore procedure.
+/// The shared tail after the storage block: the policies and the ordered
+/// restore procedure.
 const TAIL: &str = r#"
-  # Retention is deterministic and explainable; at least one count must be
-  # non-zero (all-zero would delete everything on the first prune).
-  retention:
-    keep_last: 14
-    keep_daily: 7
-    keep_weekly: 4
-    keep_monthly: 6
-    keep_yearly: 1
+  # Policies: when components are backed up, how long their snapshots are
+  # kept, and how they are verified. A source, database or volume belongs
+  # to the first policy unless it names another with `policy: <name>`;
+  # each policy's components are captured into their own snapshot.
+  policies:
+    - name: default
+      # schedule: "30 2 * * *"   # backup schedule: 5-field cron (minute
+      #                             hour day-of-month month day-of-week)
 
-  # Verification: the level a snapshot must reach before it counts as healthy
-  # (L1 command succeeded … L6 full recovery rehearsal). The schedule runs
-  # through `vaultline schedule run` or the generated systemd timer. App
-  # checks are shell-free argv commands run against the rehearsal (CWD is the
-  # rehearsal root, VAULTLINE_REHEARSAL_DIR names it):
-  verification:
-    level: 3
-    # schedule: "0 3 * * 7"
-    # app_checks:
-    #   - name: pg-integrity
-    #     command: psql
-    #     args: ["-c", "SELECT 1"]
+      # Retention is deterministic and explainable; at least one count must
+      # be non-zero (all-zero would delete everything on the first prune).
+      retention:
+        keep_last: 14
+        keep_daily: 7
+        keep_weekly: 4
+        keep_monthly: 6
+        keep_yearly: 1
+
+      # Verification: the level a snapshot must reach before it counts as
+      # healthy (L1 command succeeded … L6 full recovery rehearsal). The
+      # schedule runs through `vaultline schedule run` or the generated
+      # systemd timer. App checks are shell-free argv commands run against
+      # the rehearsal (CWD is the rehearsal root, VAULTLINE_REHEARSAL_DIR
+      # names it):
+      verification:
+        level: 3
+        # schedule: "0 3 * * 7"
+        # app_checks:
+        #   - name: pg-integrity
+        #     command: psql
+        #     args: ["-c", "SELECT 1"]
+    # A second policy, e.g. a database dumped every hour (give the database
+    # `policy: hourly`):
+    # - name: hourly
+    #   schedule: "0 * * * *"
+    #   retention: { keep_last: 48 }
+    #   verification: { level: 2 }
   # Level L6 requires the rehearsal root:
   # rehearsal:
   #   target: /srv/rehearsal/{name}
@@ -281,10 +296,48 @@ mod tests {
             kind.name(),
             outcome.warnings
         );
+        assert_eq!(outcome.version, 2, "init writes the current format");
         let app = outcome.application.expect("application");
         assert_eq!(app.name, "thornwa");
         assert_eq!(app.sources.len(), 1);
         assert_eq!(app.restore.steps.len(), 1);
+        assert_eq!(app.policy_names(), ["default"]);
+    }
+
+    /// The migration golden (DECISIONS §5): what 2.0.3's `init` wrote, for
+    /// every backend, migrates losslessly, and the migrated file equals
+    /// this release's own template, comments aside.
+    #[test]
+    fn the_2x_templates_migrate_to_this_template() {
+        for kind in TemplateKind::ALL {
+            let path = format!(
+                "{}/tests/fixtures/config-v1/init-{}.yml",
+                env!("CARGO_MANIFEST_DIR"),
+                kind.name()
+            );
+            let v1 = std::fs::read_to_string(&path).expect("fixture");
+            let before = validate(parse_str(&v1).expect("parse"))
+                .application
+                .expect("valid v1");
+            let vaultline_core::config::Migration::Migrated(v2) =
+                vaultline_core::config::migrate(&v1).expect("migrates")
+            else {
+                panic!("{path} is version 1");
+            };
+            let after = validate(parse_str(&v2).expect("parse"));
+            assert_eq!(after.version, 2);
+            assert_eq!(
+                after.application.as_ref(),
+                Some(&before),
+                "{path} migrates losslessly"
+            );
+            let current = validate(parse_str(&render(kind, "thornwa")).expect("parse"));
+            assert_eq!(
+                current.application,
+                Some(before),
+                "{path}: the 3.0 template means the same"
+            );
+        }
     }
 
     /// The template must always be a valid configuration for any legal name —

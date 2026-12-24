@@ -117,6 +117,7 @@ fn sample_snapshot(id: &str, timestamp: DateTime<Utc>) -> BackupSnapshot {
         },
         incomplete: Vec::new(),
         completeness_unknown: false,
+        policy: "default".to_string(),
     }
 }
 
