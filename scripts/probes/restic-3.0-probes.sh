@@ -19,7 +19,24 @@ export RESTIC_CACHE_DIR="$W/cache"
 run() { # run <case> <args...>: record argv, output and exit code
   local name="$1"; shift
   printf '%s\n' "restic $*" > "$OUT/$name.cmd"
-  "$R" "$@" > "$OUT/$name.stdout" 2> "$OUT/$name.stderr"
+  timeout 300 "$R" "$@" > "$OUT/$name.stdout" 2> "$OUT/$name.stderr" < /dev/null
+  echo $? > "$OUT/$name.exit"
+}
+
+# After a signal: wait up to 60 s for the process to exit on its own. A
+# process still alive then is recorded as hung (<case>.hung) and killed
+# with SIGKILL, so one probe can never stall the others.
+await_exit() { # await_exit <case> <pid> <signal>
+  local name="$1" pid="$2" sig="$3" i
+  for i in $(seq 1 60); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "still running 60s after SIG$sig; killed with SIGKILL" > "$OUT/$name.hung"
+    kill -KILL "$pid"
+  fi
+  wait "$pid"
   echo $? > "$OUT/$name.exit"
 }
 
@@ -36,8 +53,7 @@ sig_probe() { # sig_probe <case> <signal> <delay>
   sleep "$delay"
   kill "-$sig" "$pid"
   local start=$SECONDS
-  wait "$pid"
-  echo $? > "$OUT/$name.exit"
+  await_exit "$name" "$pid" "$sig"
   echo "$((SECONDS - start))" > "$OUT/$name.seconds_to_exit"
   "$R" -r "$repo" snapshots --json > "$OUT/$name.after-snapshots.json" 2>&1
   "$R" -r "$repo" --no-lock list locks > "$OUT/$name.after-locks.txt" 2>&1
@@ -60,8 +76,9 @@ idle_probe() {
   exec 9> "$W/fifo-$name"   # keep the writer open: restic blocks on read
   sleep 3
   kill "-$sig" "$pid"
-  wait "$pid"
-  echo $? > "$OUT/$name.exit"
+  local start=$SECONDS
+  await_exit "$name" "$pid" "$sig"
+  echo "$((SECONDS - start))" > "$OUT/$name.seconds_to_exit"
   exec 9>&-
   "$R" -r "$repo" --no-lock list locks > "$OUT/$name.after-locks.txt" 2>&1
   "$R" -r "$repo" snapshots --json > "$OUT/$name.after-snapshots.json" 2>&1
