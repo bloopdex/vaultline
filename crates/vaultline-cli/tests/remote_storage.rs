@@ -716,9 +716,19 @@ fn ftp_interrupted_upload_never_becomes_a_backup() {
     assert!(rerun.success, "{}", rerun.text);
     assert_eq!(app.recorded(), 1);
 
+    // The killed run's restic lock is stale: the product's recovery command
+    // removes it over FTP (restic's own `unlock`, stale locks only).
+    let unlocked = app.run(&["backup", "unlock"], &[]);
+    assert!(unlocked.success, "{}", unlocked.text);
+    assert!(
+        unlocked.text.contains("the repository is not locked"),
+        "{}",
+        unlocked.text
+    );
+    assert!(!unlocked.text.contains(FTP_PASSWORD), "{}", unlocked.text);
+
     // The engine's own verdict on the repository, through the same remote
-    // string the product builds (restic's stale lock from the killed run is
-    // removed first — restic's `unlock` removes only stale locks).
+    // string the product builds.
     let repo = format!(
         "rclone::ftp,host=\"127.0.0.1\",port={},user=\"{FTP_USER}\",tls=false,explicit_tls=false,no_check_certificate=false:backups/thornwa",
         server.port
@@ -739,12 +749,6 @@ fn ftp_interrupted_upload_never_becomes_a_backup() {
             .output()
             .expect("restic runs")
     };
-    let unlock = raw(&["unlock"]);
-    assert!(
-        unlock.status.success(),
-        "{}",
-        String::from_utf8_lossy(&unlock.stderr)
-    );
     let check = raw(&["check", "--read-data"]);
     assert!(
         check.status.success(),
