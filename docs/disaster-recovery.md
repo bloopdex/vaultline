@@ -29,7 +29,7 @@ the app repo, or let another tool back it up. It is what turns
 ### 1. Install
 
 ```sh
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.2/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.3/install.sh)"
 ```
 
 Install restic and the dump tools the definition needs (docs/cli.md's
