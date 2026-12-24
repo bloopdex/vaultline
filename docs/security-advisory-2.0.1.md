@@ -1,7 +1,8 @@
 # Security advisory: repository password printed in an error message
 
 **Status:** fixed in 2.0.1, released 2026-12-24. Fixing commit on
-master: `bb5c375`.
+master: `bb5c375`. Published as GitHub advisory
+[GHSA-qhhv-hjvj-4pwq](https://github.com/bloopdex/vaultline/security/advisories/GHSA-qhhv-hjvj-4pwq).
 **Affected:** every published release (v0.8.0, v0.9.0, v1.0.0, v2.0.0).
 **Severity:** high for hosts whose logs are collected or readable by
 others; otherwise the exposure stays on the host that already holds the
