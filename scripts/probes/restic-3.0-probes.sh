@@ -96,7 +96,13 @@ for n in 1 2 3; do
   "$R" backup -q "$W/fsrc"
 done
 "$R" snapshots --json > "$OUT/forget-initial-snapshots.json"
-mapfile -t IDS < <(jq -r '.[].id' "$OUT/forget-initial-snapshots.json")
+# No jq on the runner image: the snapshot list's own "id" keys (64 hex).
+mapfile -t IDS < <(grep -o '"id":"[0-9a-f]\{64\}"' "$OUT/forget-initial-snapshots.json" | cut -d'"' -f4)
+if [ "${#IDS[@]}" -ne 3 ]; then
+  echo "expected 3 snapshot ids, got ${#IDS[@]}" > "$OUT/forget-ABORTED.txt"
+  exit 1
+fi
+printf '%s\n' "${IDS[@]}" > "$OUT/forget-initial-ids.txt"
 run forget-one-id forget --json "${IDS[0]}"
 run forget-same-id-again forget --json "${IDS[0]}"
 run forget-unknown-short-id forget --json deadbeef
