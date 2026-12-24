@@ -93,17 +93,59 @@ fn escape_unit(value: &str) -> String {
     value.replace('%', "%%")
 }
 
+/// One `ExecStart=` word: systemd splits the line on whitespace and
+/// expands `$VAR`, so a path with a space (`/opt/my tools/vaultline`)
+/// became two words (audit Low). Such a word is double-quoted with C-style
+/// escapes, and `$` is doubled. `%` is already doubled by `escape_unit`.
+fn exec_word(word: &str) -> String {
+    let word = word.replace('$', "$$");
+    if word.is_empty()
+        || word.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+    {
+        format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        word
+    }
+}
+
+/// Two applications can map to one unit name (`x-verify`'s backup unit is
+/// `x`'s verification unit). Writing over a unit that belongs to another
+/// application would silently re-point its schedule (audit Low), so an
+/// existing unit is replaced only when its `Description=` names the same
+/// job for the same application; that line has had one format since 1.0.
+fn refuse_foreign_unit(path: &Path, service: &str) -> Result<()> {
+    let Ok(existing) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let description = |text: &str| {
+        text.lines()
+            .find(|line| line.starts_with("Description="))
+            .map(str::to_string)
+    };
+    match (description(&existing), description(service)) {
+        (Some(theirs), Some(ours)) if theirs != ours => Err(VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "{} already exists and belongs to another job ({}); refusing to overwrite it. Rename one of the applications, or remove that unit if it is no longer used",
+                path.display(),
+                theirs.trim_start_matches("Description=")
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Where a unit's secrets live: a root-only `KEY=value` file systemd reads
 /// at start (audit H5 — services never inherit a login shell's
 /// environment, so an `export` before `timer install` reached no run).
 /// Values never go into the unit files themselves.
-fn env_file(app: &vaultline_core::model::Application) -> String {
+pub(crate) fn env_file(app: &vaultline_core::model::Application) -> String {
     format!("/etc/vaultline/{}.env", app.name)
 }
 
 /// The environment-variable NAMES a scheduled run reads secrets from
 /// (repository password, storage and database credentials) — names only.
-fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<String> {
+pub(crate) fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<String> {
     use vaultline_core::model::{DatabaseConnection, StorageKind};
     let mut names = vec![app.storage.password_env.clone()];
     match &app.storage.kind {
@@ -189,6 +231,8 @@ fn build_units(
     let unit = format!("vaultline-{}{suffix}", app.name);
     let service = format!(
         "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\n# Secrets ({names}) come from this root-only file (chmod 600),\n# never from the unit itself. '-': a missing file is reported by vaultline.\nEnvironmentFile=-{env_file}\nExecStart={binary} {command_args} --config {config_path}\n",
+        binary = exec_word(binary),
+        config_path = exec_word(config_path),
         name = app.name,
         names = escape_unit(&secret_env_names(app).join(", ")),
         env_file = escape_unit(&env_file(app)),
@@ -242,6 +286,7 @@ fn run_generate(args: TimerGenerateArgs) -> Result<()> {
     for (service, timer, unit_name) in &units {
         let service_path = args.out.join(format!("{unit_name}.service"));
         let timer_path = args.out.join(format!("{unit_name}.timer"));
+        refuse_foreign_unit(&service_path, service)?;
         std::fs::write(&service_path, service).map_err(|e| {
             VaultlineError::with_source(
                 ErrorKind::Io,
@@ -286,6 +331,7 @@ fn run_install(args: TimerInstallArgs) -> Result<()> {
         };
         let service_path = system_dir.join(format!("{unit_name}.service"));
         let timer_path = system_dir.join(format!("{unit_name}.timer"));
+        refuse_foreign_unit(&service_path, &service)?;
         std::fs::write(&service_path, service).map_err(|e| {
             VaultlineError::with_source(
                 ErrorKind::Io,
@@ -448,6 +494,56 @@ mod tests {
         assert_eq!(unit, "vaultline-thornwa-verify");
         assert!(service.contains("backup verify latest"));
         assert!(timer.contains("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 9:0:00 UTC"));
+    }
+
+    #[test]
+    fn exec_start_quotes_paths_with_spaces_and_dollars() {
+        let app = app_with(Some("30 2 * * *"), None);
+        let (service, _, _) = build_units(
+            &app,
+            "/opt/my tools/vaultline",
+            "/etc/vault line/$HOME.yml",
+            Job::Backup,
+        )
+        .expect("built")
+        .expect("some");
+        assert!(
+            service.contains(
+                "ExecStart=\"/opt/my tools/vaultline\" backup run --config \"/etc/vault line/$$HOME.yml\"\n"
+            ),
+            "{service}"
+        );
+        assert_eq!(exec_word(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+        assert_eq!(exec_word("/usr/bin/vaultline"), "/usr/bin/vaultline");
+    }
+
+    #[test]
+    fn a_unit_of_another_application_is_never_overwritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // App "thornwa-verify"'s backup unit has the same name as app
+        // "thornwa"'s verification unit.
+        let mut other = app_with(Some("0 1 * * *"), None);
+        other.name = "thornwa-verify".to_string();
+        let (theirs, _, name) = build_units(&other, "/bin/v", "/o.yml", Job::Backup)
+            .expect("built")
+            .expect("some");
+        let app = app_with(None, Some("0 9 * * *"));
+        let (ours, _, our_name) = build_units(&app, "/bin/v", "/t.yml", Job::Verify)
+            .expect("built")
+            .expect("some");
+        assert_eq!(name, our_name, "the collision exists");
+        let path = dir.path().join(format!("{name}.service"));
+        std::fs::write(&path, &theirs).expect("existing unit");
+        let err = refuse_foreign_unit(&path, &ours).expect_err("refused");
+        assert!(
+            err.message.contains("belongs to another job"),
+            "{}",
+            err.message
+        );
+        // Re-installing the same job (a changed config path) is allowed.
+        refuse_foreign_unit(&path, &theirs.replace("/o.yml", "/new.yml")).expect("same job");
+        // No existing unit: nothing to refuse.
+        refuse_foreign_unit(&dir.path().join("none.service"), &ours).expect("new unit");
     }
 
     #[test]

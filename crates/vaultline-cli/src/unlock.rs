@@ -61,6 +61,13 @@ pub fn run_unlock(args: BackupUnlockArgs) -> Result<()> {
 
 /// One line per lock, from restic's own lock record.
 fn describe_lock(lock: &Value) -> String {
+    if lock.get("unreadable").and_then(Value::as_bool) == Some(true) {
+        let id = lock.get("id").and_then(Value::as_str).unwrap_or("?");
+        return format!(
+            "lock {} (still listed, but its record could not be read)",
+            &id[..id.len().min(8)]
+        );
+    }
     let field = |key: &str| {
         lock.get(key)
             .map(|v| {
@@ -97,6 +104,11 @@ mod tests {
         assert_eq!(
             describe_lock(&lock),
             "shared lock by PID 1888 on web-1 since 2026-12-17T13:46:43.1+01:00"
+        );
+        let unreadable = serde_json::json!({"id": "0123456789abcdef", "unreadable": true});
+        assert_eq!(
+            describe_lock(&unreadable),
+            "lock 01234567 (still listed, but its record could not be read)"
         );
         let exclusive: Value = serde_json::from_str(r#"{"exclusive":true}"#).unwrap();
         assert_eq!(

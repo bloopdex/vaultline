@@ -7,7 +7,7 @@
 //! verification levels, schedules and due-ness, and the retention
 //! projection. Neither command mutates anything.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::Utc;
@@ -87,6 +87,92 @@ fn dump_tool_for(kind: DatabaseType) -> (&'static str, &'static str) {
         DatabaseType::MySql | DatabaseType::MariaDb => ("VAULTLINE_MYSQLDUMP", "mysqldump"),
         DatabaseType::Sqlite => ("VAULTLINE_SQLITE3", "sqlite3"),
     }
+}
+
+/// The scheduled runs' secrets (audit B6, the part 2.0.1 left out): when
+/// this application's systemd units are installed, the env file they read
+/// must exist and define every secret variable the config names. Names
+/// only: a value is never read into a message. `None` when no unit is
+/// installed (nothing to check).
+fn timer_env_check(units_installed: bool, env_file: &Path, names: &[String]) -> Option<Check> {
+    if !units_installed {
+        return None;
+    }
+    let check = |status, detail: String| {
+        Some(Check {
+            name: "timer environment".to_string(),
+            status,
+            detail,
+        })
+    };
+    let contents = match std::fs::read_to_string(env_file) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return check(
+                CheckStatus::Error,
+                format!(
+                    "the systemd units are installed, but {} does not exist: scheduled runs cannot read {} (docs/vps.md §7)",
+                    env_file.display(),
+                    names.join(", ")
+                ),
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return check(
+                CheckStatus::Warning,
+                format!(
+                    "{} exists but is not readable by this user (expected: root-only); run doctor as root to check it",
+                    env_file.display()
+                ),
+            );
+        }
+        Err(e) => {
+            return check(
+                CheckStatus::Error,
+                format!("cannot read {}: {e}", env_file.display()),
+            );
+        }
+    };
+    let defined: Vec<&str> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.trim()))
+        .collect();
+    let missing: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !defined.contains(name))
+        .collect();
+    if !missing.is_empty() {
+        return check(
+            CheckStatus::Error,
+            format!(
+                "{} does not define {}: scheduled runs will fail to authenticate",
+                env_file.display(),
+                missing.join(", ")
+            ),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(env_file) {
+            if meta.permissions().mode() & 0o077 != 0 {
+                return check(
+                    CheckStatus::Warning,
+                    format!(
+                        "{} defines every secret variable but is readable by group or others; chmod 600 it",
+                        env_file.display()
+                    ),
+                );
+            }
+        }
+    }
+    check(
+        CheckStatus::Ok,
+        format!("{} defines {}", env_file.display(), names.join(", ")),
+    )
 }
 
 pub fn run_doctor(args: DoctorArgs) -> Result<()> {
@@ -276,6 +362,26 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
                     }
                 }
             },
+        }
+    }
+
+    // Scheduled runs (Linux, systemd): installed units read their secrets
+    // from the env file `timer install` names.
+    if let (true, Some(app)) = (cfg!(target_os = "linux"), &app) {
+        let units = Path::new("/etc/systemd/system");
+        let installed = [
+            format!("vaultline-{}.service", app.name),
+            format!("vaultline-{}-verify.service", app.name),
+        ]
+        .iter()
+        .any(|unit| units.join(unit).exists());
+        let env_file = crate::timer::env_file(app);
+        if let Some(check) = timer_env_check(
+            installed,
+            Path::new(&env_file),
+            &crate::timer::secret_env_names(app),
+        ) {
+            checks.push(check);
         }
     }
 
@@ -546,5 +652,50 @@ mod tests {
         assert_eq!(next_label(None, None, now), "none declared");
         assert!(next_label(Some("0 3 * * *"), None, now).contains("next occurrence"));
         assert!(next_label(Some("junk"), None, now).contains("invalid"));
+    }
+
+    #[test]
+    fn doctor_reports_missing_timer_secrets_by_name_only() {
+        // Audit B6: installed units with an env file that lacks a variable
+        // fail at their first scheduled run; doctor now says so.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = dir.path().join("thornwa.env");
+        let names = vec!["PW".to_string(), "AWS_KEY".to_string()];
+
+        assert!(
+            timer_env_check(false, &env, &names).is_none(),
+            "no units: no check"
+        );
+
+        let missing = timer_env_check(true, &env, &names).expect("check");
+        assert_eq!(missing.status, CheckStatus::Error);
+        assert!(
+            missing.detail.contains("does not exist"),
+            "{}",
+            missing.detail
+        );
+
+        std::fs::write(&env, "# comment\nPW=s3cr3t-value\n").expect("env");
+        let partial = timer_env_check(true, &env, &names).expect("check");
+        assert_eq!(partial.status, CheckStatus::Error);
+        assert!(partial.detail.contains("AWS_KEY"), "{}", partial.detail);
+        assert!(
+            !partial.detail.contains("s3cr3t"),
+            "a value leaked: {}",
+            partial.detail
+        );
+
+        std::fs::write(&env, "PW=s3cr3t-value\nAWS_KEY = k3y-value\n").expect("env");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            let open = timer_env_check(true, &env, &names).expect("check");
+            assert_eq!(open.status, CheckStatus::Warning, "{}", open.detail);
+            std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        let complete = timer_env_check(true, &env, &names).expect("check");
+        assert_eq!(complete.status, CheckStatus::Ok, "{}", complete.detail);
+        assert!(!complete.detail.contains("s3cr3t") && !complete.detail.contains("k3y"));
     }
 }
