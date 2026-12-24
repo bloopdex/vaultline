@@ -249,11 +249,15 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
     match &app.storage.kind {
         StorageKind::Local { .. } => Ok(Vec::new()),
         StorageKind::S3Compatible {
+            endpoint,
             region,
             access_key_env,
             secret_key_env,
             ..
         } => {
+            if config::is_plaintext_s3(Some(endpoint)) {
+                warn!("{}", config::PLAINTEXT_S3_WARNING);
+            }
             let mut envs = vec![
                 (
                     String::from("AWS_ACCESS_KEY_ID"),
@@ -461,6 +465,30 @@ fn resolve_env(name: &str) -> Result<String> {
     })
 }
 
+/// Replace the userinfo of every `scheme://user:token@host` URL in `text`
+/// with `***`. git echoes the remote in its errors, and a remote may carry
+/// an inline token; the error text reaches logs and stderr (audit Low).
+fn redact_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        match tail[..authority_end].rfind('@') {
+            Some(userinfo_end) => {
+                out.push_str("***");
+                rest = &tail[userinfo_end..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Stage a git source as a mirror clone (a bare clone with all refs — the
 /// most complete local capture of a remote).
 fn stage_git_mirror(name: &str, remote: &str) -> Result<(TempDir, PathBuf)> {
@@ -468,8 +496,9 @@ fn stage_git_mirror(name: &str, remote: &str) -> Result<(TempDir, PathBuf)> {
         VaultlineError::with_source(ErrorKind::Io, "cannot create the staging directory", e)
     })?;
     let target = staging.path().join(name);
+    // `--`: a remote is always the positional repository, never an option.
     let output = Command::new("git")
-        .args(["clone", "--mirror", remote])
+        .args(["clone", "--mirror", "--", remote])
         .arg(&target)
         .output()
         .map_err(|e| {
@@ -480,7 +509,7 @@ fn stage_git_mirror(name: &str, remote: &str) -> Result<(TempDir, PathBuf)> {
             )
         })?;
     if !output.status.success() {
-        let tail = String::from_utf8_lossy(&output.stderr);
+        let tail = redact_url_credentials(&String::from_utf8_lossy(&output.stderr));
         return Err(VaultlineError::new(
             ErrorKind::Operational,
             format!(
@@ -1445,6 +1474,24 @@ mod tests {
         let err = storage_envs(&app).expect_err("missing file");
         assert!(err.to_string().contains("key_file"));
         assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn git_errors_never_carry_url_credentials() {
+        let stderr = "Cloning into bare repository '/tmp/x'...\nfatal: repository 'https://oauth2:ghp_SECRET@github.com/o/r.git/' not found\n";
+        let redacted = redact_url_credentials(stderr);
+        assert!(!redacted.contains("ghp_SECRET"), "{redacted}");
+        assert!(
+            redacted.contains("'https://***@github.com/o/r.git/'"),
+            "{redacted}"
+        );
+        // URLs without credentials and plain text are unchanged.
+        let plain = "fatal: unable to access 'https://github.com/o/r.git/': 403";
+        assert_eq!(redact_url_credentials(plain), plain);
+        assert_eq!(
+            redact_url_credentials("a ssh://git@host/x b https://u:p@h"),
+            "a ssh://***@host/x b https://***@h"
+        );
     }
 
     #[test]

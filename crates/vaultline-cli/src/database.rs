@@ -159,7 +159,9 @@ impl ConnInfo {
         if let Some(scheme) = &self.scheme {
             let mut out = format!("{scheme}://");
             if let Some(user) = &self.user {
-                out.push_str(user);
+                // `user` is held decoded; the URI form is encoded again
+                // so libpq decodes it to the same name the passfile holds.
+                out.push_str(&percent_encode(user));
                 out.push('@');
             }
             if let Some(host) = &self.host {
@@ -253,8 +255,44 @@ pub fn parse_conninfo(value: &str) -> Result<ConnInfo> {
     }
 }
 
-// shortcut: percent-encoded userinfo is passed through undecoded (as
-// before 2.0.1); decode it if a user reports encoded credentials failing.
+/// Decode `%XX` escapes (RFC 3986), as libpq does for URI components.
+/// Lenient: a `%` not followed by two hex digits stays literal, so an
+/// unencoded `100%` keeps working; a decoding that is not UTF-8 keeps the
+/// original text.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if let (b'%', Some(hi), Some(lo)) = (
+            bytes[i],
+            bytes.get(i + 1).and_then(|&b| hex(b)),
+            bytes.get(i + 2).and_then(|&b| hex(b)),
+        ) {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| value.to_string())
+}
+
+/// Encode everything outside RFC 3986's unreserved set.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn parse_uri(value: &str) -> Result<ConnInfo> {
     let (scheme, rest) = value.split_once("://").expect("checked contains");
     // The userinfo ends at the LAST '@': passwords routinely contain
@@ -272,9 +310,13 @@ fn parse_uri(value: &str) -> Result<ConnInfo> {
         Some((left, db)) => (left, Some(db.to_string()).filter(|d| !d.is_empty())),
         None => (authority_path, None),
     };
+    // Userinfo is percent-encoded in a URI (RFC 3986; libpq decodes it),
+    // so an encoded password such as `p%40ss` means `p@ss`. Before 2.0.2
+    // it reached the passfile / MYSQL_PWD still encoded and failed to
+    // authenticate.
     let (user, mut password) = match userinfo.and_then(|u| u.split_once(':')) {
-        Some((u, p)) => (Some(u.to_string()), Some(p.to_string())),
-        None => (userinfo.map(str::to_string), None),
+        Some((u, p)) => (Some(percent_decode(u)), Some(percent_decode(p))),
+        None => (userinfo.map(percent_decode), None),
     };
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (Some(h.to_string()), p.parse::<u16>().ok()),
@@ -293,7 +335,7 @@ fn parse_uri(value: &str) -> Result<ConnInfo> {
         if key == "password" {
             // A query-string password is a password like any other: it
             // goes to the passfile / MYSQL_PWD, never back into argv.
-            password = Some(val.to_string());
+            password = Some(percent_decode(val));
         } else {
             extras.insert(key.to_string(), val.to_string());
         }
@@ -673,6 +715,33 @@ mod tests {
         assert_eq!(info.host.as_deref(), Some("db.example.com"));
         assert_eq!(info.port, Some(5433));
         assert_eq!(info.dbname.as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn percent_encoded_userinfo_is_decoded_and_never_leaks() {
+        let info = parse_conninfo("postgresql://app%40corp:p%40ss%2Fw%3A1@db/app").expect("parse");
+        assert_eq!(info.user.as_deref(), Some("app@corp"));
+        assert_eq!(info.password.as_deref(), Some("p@ss/w:1"));
+        assert_eq!(info.dbname.as_deref(), Some("app"));
+        // The argv form re-encodes the user (libpq decodes it back to the
+        // passfile's name) and never carries the password.
+        let sanitized = info.sanitized();
+        assert_eq!(sanitized, "postgresql://app%40corp@db/app");
+        // The query-string password is a URI component too.
+        let query = parse_conninfo("postgresql://u@db/app?password=a%26b").expect("parse");
+        assert_eq!(query.password.as_deref(), Some("a&b"));
+    }
+
+    #[test]
+    fn invalid_or_literal_percent_signs_are_kept() {
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%4"), "%zz%4");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%41%42"), "AB");
+        // Not UTF-8 once decoded: the original text is kept.
+        assert_eq!(percent_decode("%FF"), "%FF");
+        assert_eq!(percent_decode("%C3%A9"), "é");
+        assert_eq!(percent_encode("a b@c%"), "a%20b%40c%25");
     }
 
     #[test]

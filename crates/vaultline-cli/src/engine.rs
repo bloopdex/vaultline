@@ -295,20 +295,44 @@ impl Restic {
         let list = ["--no-lock", "list", "locks"];
         let output = self.run(&list, &[], repo, password, extra_envs, opts)?;
         self.ensure_success(&output)?;
+        let lock_ids = |stdout: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(stdout)
+                .split_whitespace()
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_string)
+                .collect()
+        };
         let mut locks = Vec::new();
-        for id in String::from_utf8_lossy(&output.stdout).split_whitespace() {
-            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                continue;
-            }
+        let mut unread = Vec::new();
+        for id in lock_ids(&output.stdout) {
             let cat = ["--no-lock", "cat", "lock"];
-            let lock = self.run(&cat, &[id.to_string()], repo, password, extra_envs, opts)?;
-            // A lock whose holder finished between the two calls is gone:
-            // nothing to report.
-            if let (true, Ok(value)) = (
+            let lock = self.run(
+                &cat,
+                std::slice::from_ref(&id),
+                repo,
+                password,
+                extra_envs,
+                opts,
+            )?;
+            match (
                 lock.status.success(),
                 serde_json::from_slice::<Value>(&lock.stdout),
             ) {
-                locks.push(value);
+                (true, Ok(value)) => locks.push(value),
+                _ => unread.push(id),
+            }
+        }
+        // A lock whose holder finished between the two calls is gone. Any
+        // other failure to read it (network, permissions, a damaged file)
+        // is NOT proof of that: it used to be counted as gone, so unlock
+        // could say "not locked" while a lock remained (audit Low). Only a
+        // second listing decides.
+        if !unread.is_empty() {
+            let output = self.run(&list, &[], repo, password, extra_envs, opts)?;
+            self.ensure_success(&output)?;
+            let still = lock_ids(&output.stdout);
+            for id in unread.into_iter().filter(|id| still.contains(id)) {
+                locks.push(serde_json::json!({ "id": id, "unreadable": true }));
             }
         }
         Ok(locks)

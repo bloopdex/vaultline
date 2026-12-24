@@ -97,14 +97,21 @@ fn parse_path_map(s: &str) -> std::result::Result<(String, String), String> {
 
 /// Apply the cross-platform path map to a live-restore target. The
 /// longest matching prefix wins; ties go to the LATER entry (CLI entries
-/// come last, so they override the configuration on ties). The
-/// rehearsal mirrors never pass through here — they represent the
-/// production layout, not this host's.
+/// come last, so they override the configuration on ties). A prefix
+/// matches whole path components only: `/srv/app` maps `/srv/app` and
+/// `/srv/app/x`, never `/srv/application` (audit M10). The rehearsal
+/// mirrors never pass through here — they represent the production
+/// layout, not this host's.
 pub fn apply_path_map(target: &str, map: &[(String, String)]) -> String {
+    let at_boundary = |from: &str| {
+        target.len() == from.len()
+            || from.ends_with(['/', '\\'])
+            || target[from.len()..].starts_with(['/', '\\'])
+    };
     let mut best: Option<(usize, &str)> = None;
     for (from, to) in map {
-        if target.len() >= from.len()
-            && target.starts_with(from.as_str())
+        if target.starts_with(from.as_str())
+            && at_boundary(from)
             && best.is_none_or(|(len, _)| from.len() >= len)
         {
             best = Some((from.len(), to.as_str()));
@@ -325,7 +332,10 @@ fn create_symlink(target: &Path, link: &Path, is_dir: bool) -> std::io::Result<(
 }
 
 /// A minimal HTTP health probe (std only — no client dependency for one
-/// GET): connect, send a GET, check for a 2xx status.
+/// GET): connect, send a GET, check for a 2xx status. Plain `http://`
+/// only: there is no TLS client, and an `https://` URL used to be probed
+/// as plain HTTP on port 80 — a different endpoint than declared (audit
+/// M8). It is now refused before any probe.
 pub fn wait_healthy(url: &str, timeout: Duration) -> Result<()> {
     let parsed = parse_url(url)?;
     let deadline = Instant::now() + timeout;
@@ -356,15 +366,20 @@ struct Url {
 }
 
 fn parse_url(url: &str) -> Result<Url> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .ok_or_else(|| {
-            VaultlineError::new(
-                ErrorKind::Config,
-                format!("health endpoint \"{url}\" must be an http(s) URL"),
-            )
-        })?;
+    if url.starts_with("https://") {
+        return Err(VaultlineError::new(
+            ErrorKind::Config,
+            format!(
+                "health endpoint \"{url}\": https is not supported (Vaultline 2.0.x has no TLS client, and probing it as plain HTTP would check a different endpoint). Use the application's plain http:// endpoint, e.g. http://127.0.0.1:<port>/health"
+            ),
+        ));
+    }
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        VaultlineError::new(
+            ErrorKind::Config,
+            format!("health endpoint \"{url}\" must be an http:// URL"),
+        )
+    })?;
     let (hostport, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
@@ -381,11 +396,33 @@ fn parse_url(url: &str) -> Result<Url> {
     Ok(Url { host, port, path })
 }
 
+/// The connect, read and write bound of one probe: without it a
+/// black-holed host held one connect for the OS timeout (minutes),
+/// ignoring the caller's deadline (audit M8).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn probe_once(url: &Url) -> std::result::Result<(), String> {
-    let mut stream =
-        TcpStream::connect((url.host.as_str(), url.port)).map_err(|e| e.to_string())?;
+    use std::net::ToSocketAddrs;
+    let addrs = (url.host.as_str(), url.port)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?;
+    let mut last = "the host resolved to no address".to_string();
+    let mut connected = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    let mut stream = connected.ok_or(last)?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(PROBE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(PROBE_TIMEOUT))
         .map_err(|e| e.to_string())?;
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
@@ -824,20 +861,19 @@ type RestoredDatabases = Vec<(String, Option<PathBuf>)>;
 /// the earlier restore wrote the bytes to a phantom host path on
 /// Desktop, and hit PermissionDenied on the hosted runner's root-owned
 /// docker data).
-fn restore_docker_volume_through_container(volume_name: &str, snapshot_dir: &Path) -> Result<u64> {
+/// `image` is the volume's declared container image (`image:`, default
+/// `alpine`), the one its capture uses — an offline or mirrored host may
+/// have no `alpine` to pull (audit M9). `docker run -v <name>:…` creates a
+/// missing named volume, so a fresh host needs no prior `docker volume
+/// create`.
+fn restore_docker_volume_through_container(
+    volume_name: &str,
+    snapshot_dir: &Path,
+    image: &str,
+) -> Result<u64> {
     // 1. The volume's existing files (a read-only listing container).
     let listed = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "-v",
-            &format!("{volume_name}:/vaultline-out:ro"),
-            "alpine",
-            "find",
-            "/vaultline-out",
-            "-type",
-            "f",
-        ])
+        .args(volume_list_argv(volume_name, image))
         .output()
         .map_err(|e| {
             VaultlineError::with_source(
@@ -889,19 +925,7 @@ fn restore_docker_volume_through_container(volume_name: &str, snapshot_dir: &Pat
         "the volume's mountpoint is not reachable from this host — restoring through a throwaway container"
     );
     let copied = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "-v",
-            &format!("{volume_name}:/vaultline-out:rw"),
-            "-v",
-            &format!("{host_half}:/vaultline-src:ro"),
-            "alpine",
-            "cp",
-            "-a",
-            "/vaultline-src/.",
-            "/vaultline-out/",
-        ])
+        .args(volume_copy_argv(volume_name, &host_half, image))
         .output()
         .map_err(|e| {
             VaultlineError::with_source(
@@ -925,6 +949,60 @@ fn restore_docker_volume_through_container(volume_name: &str, snapshot_dir: &Pat
         ));
     }
     Ok(incoming.len() as u64)
+}
+
+/// The read-only listing container of a volume restore.
+fn volume_list_argv(volume_name: &str, image: &str) -> Vec<String> {
+    [
+        "run",
+        "--rm",
+        "-v",
+        &format!("{volume_name}:/vaultline-out:ro"),
+        image,
+        "find",
+        "/vaultline-out",
+        "-type",
+        "f",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// The copy container of a volume restore (the reverse of the sidecar).
+fn volume_copy_argv(volume_name: &str, host_half: &str, image: &str) -> Vec<String> {
+    [
+        "run",
+        "--rm",
+        "-v",
+        &format!("{volume_name}:/vaultline-out:rw"),
+        "-v",
+        &format!("{host_half}:/vaultline-src:ro"),
+        image,
+        "cp",
+        "-a",
+        "/vaultline-src/.",
+        "/vaultline-out/",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+/// SQLite's `PRAGMA integrity_check` prints exactly `ok` for a sound
+/// database and one line per problem otherwise. A substring test passed
+/// corruption reports such as "btree page 5 is broken" (b-r-OK-en) or an
+/// index named `ok_idx` (audit Low).
+fn integrity_ok(stdout: &str) -> bool {
+    stdout.trim() == "ok"
+}
+
+/// How the restore host treats a declared volume name: an existing path,
+/// or anything path-shaped, is a host directory; a bare name is a docker
+/// volume. This is the capture's own rule (`resolve_volume_path`: an
+/// existing path first, otherwise docker), decided without asking docker,
+/// because on a fresh host the volume does not exist yet. Docker volume
+/// names cannot contain path separators.
+fn is_docker_volume_name(name: &str) -> bool {
+    !Path::new(name).exists() && !name.contains(['/', '\\'])
 }
 
 /// Collect the relative paths of every file under `dir` (the
@@ -1033,20 +1111,26 @@ fn execute_steps(
                 restored_databases.push((database.clone(), sqlite_target));
             }
             RestoreStep::RestoreVolume { volume } => {
-                // The destination is the volume as the RESTORE host
-                // resolves it; the bytes themselves were captured at the
-                // path RECORDED in the snapshot's manifest (hosts
-                // differ). Snapshots recorded before the manifest path
-                // fall back to the restore host's resolution.
-                let resolved = crate::backup::resolve_volume_path(volume)?;
-                let resolved_path = resolved.path.display().to_string();
+                // The bytes were captured at the path RECORDED in the
+                // snapshot's manifest (hosts differ). The destination need
+                // not exist yet: a fresh host has neither the docker volume
+                // nor the host directory, and asking docker to inspect a
+                // missing volume failed the restore before any copy (audit
+                // M9). Only snapshots recorded before the manifest path
+                // still need the restore host's resolution.
                 let recorded = manifest
                     .entries
                     .iter()
                     .find(|entry| entry.name == *volume)
-                    .and_then(|entry| entry.path.as_deref());
-                let source_form = recorded.unwrap_or(resolved_path.as_str());
-                let in_snapshot = restored_root.join(trim_root(&snapshot_path_of(source_form)));
+                    .and_then(|entry| entry.path.clone());
+                let (source_form, from_docker) = match recorded {
+                    Some(path) => (path, is_docker_volume_name(volume)),
+                    None => {
+                        let resolved = crate::backup::resolve_volume_path(volume)?;
+                        (resolved.path.display().to_string(), resolved.from_docker)
+                    }
+                };
+                let in_snapshot = restored_root.join(trim_root(&snapshot_path_of(&source_form)));
                 // Docker volumes ALWAYS restore through a throwaway
                 // container (the reverse of the sidecar capture): the
                 // docker-reported mountpoint may be unreachable from the
@@ -1057,10 +1141,23 @@ fn execute_steps(
                 // the hosted CI's first run of the proof). Host-path
                 // volumes (operator-writable directories) restore
                 // directly.
-                let count = if resolved.from_docker {
-                    restore_docker_volume_through_container(volume, &in_snapshot)?
+                // A rehearsal mirrors the volume under its root like any
+                // path target; only the live restore writes into the
+                // docker volume itself. (Before 2.0.2 a rehearsal wrote
+                // into the LIVE volume.)
+                let count = if from_docker && rehearsal_root.is_none() {
+                    let image = app
+                        .volumes
+                        .iter()
+                        .find(|v| v.name == *volume)
+                        .and_then(|v| v.sidecar_image.as_deref())
+                        .unwrap_or("alpine");
+                    restore_docker_volume_through_container(volume, &in_snapshot, image)?
                 } else {
-                    let target = remap_path(&resolved_path);
+                    // copy_tree_into creates a missing destination. A
+                    // docker volume's mirror is its recorded mountpoint.
+                    let declared = if from_docker { &source_form } else { volume };
+                    let target = remap_path(declared);
                     copy_tree_into(&in_snapshot, Path::new(&target))?
                 };
                 info!(volume, files = count, "restored volume");
@@ -1776,7 +1873,7 @@ fn run_restore_checks(
                 )
             })?;
         let out = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() || !out.contains("ok") {
+        if !output.status.success() || !integrity_ok(&out) {
             return Err(VaultlineError::new(
                 ErrorKind::Operational,
                 format!(
@@ -1930,7 +2027,7 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                             )
                         })?;
                     let out = String::from_utf8_lossy(&check.stdout);
-                    if !check.status.success() || !out.contains("ok") {
+                    if !check.status.success() || !integrity_ok(&out) {
                         return Err(VaultlineError::new(
                             ErrorKind::Operational,
                             format!(
@@ -2132,6 +2229,66 @@ mod tests {
         let exact = vec![("/srv/app".to_string(), "F:/app".to_string())];
         assert_eq!(apply_path_map("/srv/app", &exact), "F:/app");
         assert_eq!(apply_path_map("/srv/app", &[]), "/srv/app");
+    }
+
+    #[test]
+    fn integrity_check_passes_only_on_exactly_ok() {
+        assert!(integrity_ok("ok\n"));
+        assert!(integrity_ok("ok\r\n"));
+        assert!(!integrity_ok(
+            "*** in database main ***\nPage 5: btree page is broken\n"
+        ));
+        assert!(!integrity_ok("row 3 missing from index ok_idx\n"));
+        assert!(!integrity_ok(""));
+        assert!(!integrity_ok("ok\nok\n"));
+    }
+
+    #[test]
+    fn volume_restore_containers_use_the_declared_image() {
+        // Audit M9: both restore containers were hardcoded to alpine.
+        let list = volume_list_argv("data", "registry.lan/busybox:1");
+        assert_eq!(list[3], "data:/vaultline-out:ro");
+        assert_eq!(list[4], "registry.lan/busybox:1");
+        let copy = volume_copy_argv("data", "/tmp/snap", "registry.lan/busybox:1");
+        assert_eq!(copy[3], "data:/vaultline-out:rw");
+        assert_eq!(copy[5], "/tmp/snap:/vaultline-src:ro");
+        assert_eq!(copy[6], "registry.lan/busybox:1");
+        assert!(!list.iter().chain(&copy).any(|a| a == "alpine"));
+    }
+
+    #[test]
+    fn bare_volume_names_are_docker_volumes_and_paths_are_directories() {
+        // Decided without docker: a fresh host has no volume to inspect.
+        assert!(is_docker_volume_name("thornwa_data"));
+        assert!(!is_docker_volume_name("/srv/thornwa/data"));
+        assert!(!is_docker_volume_name(r"D:\\data"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("plain");
+        std::fs::create_dir(&existing).expect("dir");
+        // An existing relative-looking path is a directory, as at capture.
+        assert!(!is_docker_volume_name(existing.to_str().expect("utf8")));
+    }
+
+    #[test]
+    fn path_map_matches_whole_path_components_only() {
+        // Audit M10: a raw string prefix rewrote a sibling directory.
+        let map = vec![("/srv/app".to_string(), "D:/app".to_string())];
+        assert_eq!(
+            apply_path_map("/srv/application/x", &map),
+            "/srv/application/x"
+        );
+        assert_eq!(apply_path_map("/srv/app2", &map), "/srv/app2");
+        assert_eq!(apply_path_map("/srv/app/x", &map), "D:/app/x");
+        // Windows separators count as boundaries too.
+        let win = vec![(r"C:\data".to_string(), "/mnt/data".to_string())];
+        assert_eq!(
+            apply_path_map(r"C:\data\uploads", &win),
+            r"/mnt/data\uploads"
+        );
+        assert_eq!(apply_path_map(r"C:\database", &win), r"C:\database");
+        // A prefix that ends in a separator (a root) matches what follows.
+        let root = vec![("/".to_string(), "E:/".to_string())];
+        assert_eq!(apply_path_map("/srv/app", &root), "E:/srv/app");
     }
 
     #[test]
@@ -2365,6 +2522,59 @@ mod tests {
         assert_eq!(url.port, 80);
         assert_eq!(url.path, "/");
         assert!(parse_url("ftp://nope").is_err());
+    }
+
+    #[test]
+    fn https_health_endpoints_are_refused_not_probed_as_plain_http() {
+        // Audit M8: https://host/x used to become plain HTTP on port 80.
+        let err = parse_url("https://app.example.com/health")
+            .err()
+            .expect("refused");
+        assert!(
+            err.message.contains("https is not supported"),
+            "{}",
+            err.message
+        );
+        let err = wait_healthy("https://127.0.0.1:1/health", Duration::from_secs(5))
+            .expect_err("refused before probing");
+        assert!(
+            err.message.contains("https is not supported"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn a_health_probe_never_outlives_its_deadline_on_a_silent_host() {
+        // Audit M8: connect had no timeout. A listener that never answers
+        // stands in for a black-holed host: the read bound applies, and a
+        // non-routable address exercises the connect bound.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let started = Instant::now();
+        let err = wait_healthy(&format!("http://127.0.0.1:{port}/"), Duration::from_secs(1))
+            .expect_err("silent endpoint is unhealthy");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.message.contains("did not become healthy"),
+            "{}",
+            err.message
+        );
+        drop(listener);
+
+        // 10.255.255.1 is not routed on CI runners or here: connect must
+        // give up at the probe bound instead of the OS default.
+        let started = Instant::now();
+        let _ = wait_healthy("http://10.255.255.1:9/", Duration::from_secs(1));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
