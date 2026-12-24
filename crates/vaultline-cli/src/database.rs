@@ -494,6 +494,29 @@ fn capture_mysql(name: &str, conn: &ConnInfo, dump_path: &Path) -> Result<()> {
 /// SQLite: the CLI's `.backup` meta-command — the Online Backup API,
 /// consistent even under WAL mode (unlike `cp`).
 fn capture_sqlite(name: &str, db_path: &str, dump_path: &Path) -> Result<()> {
+    // sqlite3 CREATES a missing database on open: a typo'd or moved path
+    // backed up an empty database and left an empty file at the live
+    // path (audit H4). Only an existing regular file is captured.
+    match std::fs::metadata(db_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(VaultlineError::new(
+                ErrorKind::Operational,
+                format!(
+                    "SQLite database \"{name}\": {db_path} is not a file — nothing was backed up"
+                ),
+            ));
+        }
+        Err(e) => {
+            return Err(VaultlineError::with_source(
+                ErrorKind::Operational,
+                format!(
+                    "SQLite database \"{name}\": cannot access {db_path} (it does not exist, or this user cannot read it) — nothing was backed up"
+                ),
+                e,
+            ));
+        }
+    }
     let sqlite3 = locate_tool("VAULTLINE_SQLITE3", "sqlite3")?;
     info!(database = name, tool = %sqlite3.display(), "running sqlite3 .backup");
     let output = Command::new(&sqlite3)
