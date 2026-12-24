@@ -385,3 +385,57 @@ To turn this into a PASS:
   and were not re-verified one by one.
 - Behaviour of other restic versions beyond 0.18.1 (CI) and 0.20.0 (local).
   C1 was probed only on v2.0.0; for the earlier releases it is code-confirmed.
+
+## 9. Re-audit after stabilization (2026-12-24, branch `stabilize-2.0.1` @ `193bfc5`)
+
+Each blocker has been re-checked against the branch. Every fix has a
+regression test, and the test was seen failing (or the behaviour
+reproduced) before the fix.
+
+| # | Status | Evidence |
+|---|---|---|
+| B1 = C1 | **Fixed in code; release pending owner approval** | `no_failure_path_ever_prints_a_password`: wrong password, locked and corrupted repository; json and pretty logs; stdout, stderr and the state dir. Mutation-checked. Advisory in `docs/security-advisory-2.0.1.md`. |
+| B2 = H1 | Fixed | `a_corrupted_repository_fails_the_restore_and_promotes_nothing`, `restore_outcome_tolerates_only_metadata_errors`. Applies to restore, rehearsal, L4, L5 and `--from-engine`. |
+| B3 = H2 | Fixed | `an_out_of_band_forget_never_costs_a_kept_snapshot`, `already_forgotten_snapshots_never_reenter_the_plan`, `unrecorded_engine_snapshots_are_never_forgotten`. |
+| B4 = H3 | Fixed | `an_unreadable_source_file_is_an_incomplete_backup_not_a_missing_repository` (ubuntu CI; Windows locally, unelevated), `exit_3_is_a_partial_backup_never_a_missing_repository`. |
+| B5 = H4 | Fixed | `a_missing_or_non_file_sqlite_path_fails_and_creates_nothing`. A pre-check, not `mode=ro`: read-only opening would break WAL databases. |
+| B6 = H5 | Fixed; the `doctor` part was not done | `EnvironmentFile=-/etc/vaultline/<app>.env`; unit tests; `systemd-analyze verify` on ubuntu CI; walkthrough in `docs/vps.md` §7. |
+| B7 = H6 | Fixed | `a_files_exclude_never_drops_a_database_dump`, `excludes_are_scoped_to_their_own_source_paths`. |
+| B8 = H7 | Fixed | Create-new promotion, setuid/setgid/sticky masked, symlinked roots refused; unix unit tests on ubuntu; `from_engine_never_overwrites_existing_files`. |
+
+Fixed from "should fix alongside":
+- M1: standard weekday numbering — a documented behaviour change.
+- M2: explicit `UTC` in timers.
+- M3: guarded reclaim.
+- M4, write path: fsync of the file and directory, and a per-process temp file.
+- M5: env-name validation.
+- M6: conninfo parsing.
+- M7: env scrubbing.
+- M11: `--from-engine` no longer overwrites.
+- The `prune --json` stdout mixing, for the notes after the plan; the empty-state message still goes to stdout (see Low).
+- Windows CI tools: 279 tests executed under REQUIRE, up from about 192.
+
+### Remaining debt (classified; none blocks 2.0.1)
+
+| Item | Class | Why it can wait |
+|---|---|---|
+| M4 (unknown state fields are dropped by an older binary that saves) | Compatibility debt | Matters only on downgrade; 2.0.1 adds fields additively. |
+| M8 (`https://` health checks sent as plain HTTP; no connect timeout) | Feature gap | It fails loudly rather than silently; documented. |
+| M9 (volume restore needs the volume to exist; the restore image is hardcoded) | Feature gap | It errors before copying, so no data is at risk. |
+| M10 (path-map matches raw string prefixes) | Correctness debt, low | Only with overlapping prefixes; the target stays non-overwriting. |
+| M12 (L4 compares against the live tree) | By design | Input for 3.0 verification. |
+| Percent-encoded URI userinfo passed undecoded (`shortcut:` in `database.rs`) | Pre-existing | Fails authentication; never leaks. |
+| `doctor` check for timer environment variables | Nice-to-have | Covered by the hint from `timer generate`/`install` and by the docs. |
+| Low items: unbounded no-op `PruneRecord`s; `unlock` counting a failed `cat lock` as vanished; `"applied": true` printed before apply; `prune --json` prints the plain-text "no snapshots recorded" line on stdout when there is nothing to plan | Low | Cosmetic or slow-growth. |
+| chrono RUSTSEC-2026-0543 (scoped `cargo deny` ignore) | Supply chain, accepted | Kept as decided; no replacement strategy is justified yet. |
+| cargo-vet exemptions instead of audits | Supply chain, accepted | Kept as decided; no certifications fabricated. |
+| Container runtime on the workstation (WSL2 not installed) | Environment | Docker tests run on ubuntu CI; installing WSL2 needs admin rights and a reboot. |
+
+### Verdict
+
+**PASS for the release candidate.** Every blocker is fixed and tested,
+both CI platforms are green with skips enforced as failures, and the
+docs match the behaviour. Release, tag and publication of B1 still
+require the maintainer's approval (`docs/release/2.0.1.md`). This
+verdict covers 2.x stability only. It does not start Stage B or 3.0
+work.
