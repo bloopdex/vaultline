@@ -1,7 +1,8 @@
 # Vaultline 3.0 — Design (Stage C)
 
-*Status: proposed — design only, nothing here is implemented · written
-2026-12-24*
+*Status: accepted with [the Phase 0 decisions](VAULTLINE-3.0-DECISIONS.md),
+which close every "to define" point below and win where they differ ·
+written 2026-12-24*
 
 Every change follows the same template. **Problem**, **Alternatives**,
 **Decision and trade-offs**, **Failure modes**, **Security**,
@@ -14,9 +15,9 @@ appear.
 
 Rules that apply to every change:
 
-- restic is the engine. **The minimum is restic 0.17.1, provisionally**
-  (D-9; owner decision 2026-12-24, to be revisited with the
-  compatibility CI and the [probe results](probes/RESTIC-PROBES.md)).
+- restic is the engine. **The minimum is restic 0.17.1**, confirmed
+  by the compatibility CI and the [probe results](probes/RESTIC-PROBES.md)
+  (DECISIONS §9).
 - No secret value is ever written to state, history, JSON output, logs
   or a generated unit. Every new output surface gets a leak test in the
   style of `no_failure_path_ever_prints_a_password`.
@@ -113,10 +114,11 @@ out.
   "only if you copied it offsite".
 - The leak test covers the manifest.
 
-**Probe first.** The snapshot path of the manifest is under a random
-temp dir. Confirm that `restic ls --json <id>` can locate
-`.vaultline/manifest.json` on 0.17.1 and 0.20, or record the manifest's
-path in a `vl-manifest=` tag instead.
+**Probe result** ([probes §5](probes/RESTIC-PROBES.md)). `ls` finds the
+manifest, but it walks the whole tree, even when filtered. The
+manifest's path is therefore recorded in a `vl-manifest=` tag and read
+with `restic dump`, with `ls` only as a fallback. The final format,
+tags and discovery are in DECISIONS §2.
 
 ---
 
@@ -258,8 +260,10 @@ Each has a proposed starting point.
      secret.
    - A schema test rejects field names that suggest secrets.
 
-Phase 1 history work starts only when these seven are written into
-this section as decisions, with their tests named.
+**Resolved:** the seven are decisions, with their tests named, in
+[DECISIONS §3](VAULTLINE-3.0-DECISIONS.md). They supersede the
+proposals above, including the 1000-line cap (now 2000 lines or 4 MiB,
+with one archive generation).
 
 **Definition of Done.** Every command that changes or verifies
 anything writes history. `status` reads it. Leak test green. The
@@ -588,7 +592,8 @@ whether the last attempt failed.
    from history and policy.**
 3. A daemon that watches and alerts. Rejected (research Area 6):
    systemd and cron already trigger runs, and health can be computed
-   whenever anyone asks.
+   whenever anyone asks. The optional dashboard (ADR-014) reads the
+   same computation through `vaultline serve`; it does not watch.
 
 **Decision.** Option 2.
 - `vaultline status [--json]` reports, per application and policy:
@@ -769,7 +774,8 @@ because restic 0.16.4 has no exit codes for them.
   `== 1` breaks, which is why this is a major-version change.
 
 **Decision.**
-- **Exit codes:**
+- **Exit codes** (superseded by the final table in DECISIONS §4,
+  which adds 9 timeout and 12 status UNKNOWN):
 
   | Code | Meaning |
   |---|---|

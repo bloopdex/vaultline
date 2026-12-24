@@ -1,0 +1,4 @@
+{"message_type":"status","percent_done":0.444022770398482,"total_files":2001,"files_done":851,"total_bytes":18972,"bytes_done":8424}
+{"message_type":"status","percent_done":0.9944128188909973,"total_files":2001,"files_done":1997,"total_bytes":18972,"bytes_done":18866}
+{"message_type":"status","percent_done":1,"total_files":2001,"files_done":2001,"total_bytes":18972,"bytes_done":18972}
+{"message_type":"summary","files_new":2001,"files_changed":0,"files_unmodified":0,"dirs_new":5,"dirs_changed":0,"dirs_unmodified":0,"data_blobs":2001,"tree_blobs":6,"data_added":732647,"data_added_packed":275056,"total_files_processed":2001,"total_bytes_processed":18972,"total_duration":0.056955255,"snapshot_id":"caba144c6c1df2a83c38443fcd6ccdd8ea5c523e9b827a385b2a92da6da6b4f9"}

@@ -205,10 +205,51 @@ with these limits:
 - 0.16.4 has no preview at all, which is consistent with the 0.17.1
   floor.
 
+## 5. Locating an in-snapshot manifest (D-1)
+
+Script: [`restic-manifest-probe.sh`](restic-manifest-probe.sh). Linux
+CI run 51658682025 (0.16.4, 0.17.1, 0.18.1, 0.20.0) and a local Windows
+run (0.20.0). Fixtures: `fixtures/<version>/manifest/` and
+`fixtures/0.20.0-windows/manifest/` (user and host names anonymized;
+`ls-full.stdout` truncated to 20 lines).
+
+The probe stages `.vaultline/manifest.json` in a fresh temp directory,
+backs that directory up next to 2000 small files, and then tries to
+find and read the manifest again.
+
+| Question | 0.16.4 | 0.17.1 | 0.18.1 | 0.20.0 | 0.20.0 Windows |
+|---|---|---|---|---|---|
+| The manifest's snapshot path | `/tmp/tmp.*/stage.*/.vaultline/manifest.json` | same | same | same | `/C/Users/user/AppData/Local/Temp/tmp.*/stage.*/.vaultline/manifest.json` |
+| A `vl-manifest=<path>` tag survives `backup --tag` | yes | yes | yes | yes | yes |
+| `restic dump <id> <path>` returns identical bytes | yes, exit 0 | yes | yes | yes | yes |
+| `dump` of a missing path | exit 1 | exit 1 | exit 1 | exit 1 | exit 1 |
+| `dump` of a missing snapshot | exit 1 | exit 1 | exit 1 | exit 1 | exit 1 |
+| `ls --json <id>` (whole tree), wall time | 470 ms | 700 ms | 694 ms | 698 ms | 800 ms |
+| `ls --json <id> <stage dir>` (filtered), wall time | 470 ms | 696 ms | 687 ms | 680 ms | 760 ms |
+| `--tag vl-x=a,b` is stored as | `["vl-x=a","b"]` | same | same | same | same |
+
+Findings:
+- The snapshot path of a staged file is its absolute host path, under
+  a random temp directory. On Windows restic writes it in its own
+  `/C/...` form. It cannot be guessed, so it must be recorded.
+- A tag can carry that path, and `restic dump` reads the file back
+  byte for byte on every probed version, Windows included.
+- Listing is not a usable discovery mechanism: a filtered `ls` costs
+  the same as a full one, because restic walks the whole tree. It
+  grows with the snapshot's file count.
+- **A comma inside a `--tag` value splits it into two tags.** A
+  manifest path with a comma cannot be carried by a tag.
+
+**Adequacy for D-1.** Discovery by tag plus `dump` is adequate on
+every probed version. The comma case and a lost tag need the `ls`
+scan as a fallback. Both are rare and both are only on the
+`state rebuild` path, where the extra second per snapshot is
+acceptable.
+
 ## What these probes do not show
 
-- Behavior on Windows (no signals; `restic.exe` termination); the
-  probes ran on Linux only.
+- Behavior on Windows (no signals; `restic.exe` termination). Probes
+  1–4 ran on Linux only; probe 5 also ran on Windows.
 - A signal during `prune`, `check` or `restore` (only `backup` was
   probed).
 - Whether closing restic's stdin after a cancellation lets it exit
