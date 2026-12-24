@@ -64,16 +64,24 @@ threat → boundary → defense → status.
   backup tooling, or repository access.
 - **Boundary**: the configuration file and the process environment.
 - **Defense**: credentials are environment-variable *names* in
-  `vaultline.yml`, never literals; the validator enforces it. Config
+  `vaultline.yml`, never literals; the validator rejects any credential
+  field that is not a variable name, without quoting the value (it may
+  be the secret). Config
   references (`.env` files) are recorded in manifests as pointers, never
   copied into backups. Database credentials never reach argv: PostgreSQL
   dumps authenticate through a temporary PGPASSFILE (0600 on Unix,
   removed after the dump); MySQL/MariaDB through the `MYSQL_PWD`
   environment variable; the connection string passed to `pg_dump` is
-  sanitized (password stripped) by a unit-tested parser.
-- **Status**: enforced — connection-string sanitization and the pgpass
-  format are unit-tested; the capture integration tests run against real
-  servers.
+  sanitized (password stripped) by a unit-tested parser. The parser
+  ends the userinfo at the last `@` (unencoded `/` in passwords), moves
+  a query-string `password=` out of the URI, refuses `sslpassword` (no
+  out-of-band channel exists for it, so it could only travel in argv),
+  and never quotes the input in an error. restic's environment drops
+  `RESTIC_PASSWORD_FILE` and `RESTIC_PASSWORD_COMMAND`, so only the
+  declared password reaches it.
+- **Status**: enforced — connection-string sanitization (including
+  the shapes above, fixed in 2.0.1) and the pgpass format are
+  unit-tested; the capture integration tests run against real servers.
 
 ## Malicious backup archives on restore
 
@@ -87,7 +95,12 @@ threat → boundary → defense → status.
 - **Status**: enforced — the executor stages the whole snapshot under
   `.vaultline/<id>/`, promotes only what the procedure declares, and
   **never overwrites an existing file** (a collision is an error naming
-  the file; the contract is integration-tested).
+  the file; the contract is integration-tested). Since 2.0.1 this also
+  holds for `restore --from-engine`, which before let restic ≥ 0.17
+  overwrite files at `--target`; promotion opens every file create-new,
+  never writes through a dangling symlink, refuses a symlinked source
+  root, and drops setuid/setgid/sticky bits; and a restore whose engine
+  reported data errors fails before promoting anything.
 
 ## Subprocess safety
 
@@ -120,11 +133,16 @@ threat → boundary → defense → status.
   (argv sanitized, env never logged, engine stderr does not echo it).
   Corrected in the ADR-012 round: the wrong-password diagnostic for
   every restic command interpolated the password **value** where it
-  meant to name the environment variable. A mistyped password therefore
-  reached stderr and the JSON log. The engine's error path no longer
-  receives the password at all. The message points to
-  `application.storage.password_env`, and integration tests
-  (`backup.rs`, `operations.rs`) assert the value is absent.
+  meant to name the environment variable. A mistyped password reached
+  stderr and the JSON log, and so did the **correct** password whenever
+  restic ≥ 0.17 reported lock contention (exit 11, then misread as a
+  wrong password). Every release up to 2.0.0 is affected; see
+  [security-advisory-2.0.1.md](security-advisory-2.0.1.md). The
+  engine's error path no longer receives the password at all, and an
+  end-to-end test runs backup, prune, verify, unlock, restore and status
+  under a wrong password, a locked repository and a corrupted
+  repository, in both log formats, asserting neither password appears
+  in any output or state file.
 
 ## Symlinks in malicious archives
 

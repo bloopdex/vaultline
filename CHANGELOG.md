@@ -5,6 +5,90 @@
 FTP/FTPS storage, SFTP hardening, and a stale-lock reliability fix
 (ADR-011); recovery after interrupted runs (ADR-012).
 
+Planned as **2.0.1**, a security and stabilization release: it fixes
+every release blocker of the 2.x stability audit
+(`docs/VAULTLINE-2X-STABILITY-AUDIT.md`). Upgrade from any earlier
+release; read the advisory first.
+
+### Security
+
+- **Every published release prints the repository password** on a
+  wrong password, and with restic ≥ 0.17 on ordinary lock contention
+  (then it is the *correct* password). Fixed below ("Security fix: a
+  wrong repository password was printed"). Who is affected, how to
+  check logs, how to rotate: [docs/security-advisory-2.0.1.md](docs/security-advisory-2.0.1.md).
+- **Connection-string secrets stay out of argv and errors.** A URI
+  password containing `/` no longer leaks into the dbname; a
+  query-string `password=` goes to the passfile/`MYSQL_PWD`;
+  `sslpassword` is refused (it could only travel on the command line);
+  key=value values may be single-quoted; parse errors name the
+  parameter's position, never its text. pgpass fields are escaped.
+- **A literal secret in a `*_env` field is rejected** at validation
+  without being echoed (`password_env`, `access_key_env`,
+  `secret_key_env`, `region`, `ftp_password_env`, `url_env` must be
+  variable names).
+- **restic no longer inherits `RESTIC_PASSWORD_FILE` /
+  `RESTIC_PASSWORD_COMMAND`**, which it would prefer over the declared
+  password.
+- An end-to-end test proves no command prints a password under a wrong
+  password, a locked repository or a corrupted repository, in both log
+  formats.
+
+### Behavior changes (read before upgrading)
+
+- **Cron day-of-week now uses standard numbering**: `0` and `7` are
+  Sunday, `1-5` is Monday–Friday. Before, numbers were read Quartz-style
+  (`1` = Sunday), so `1-5` ran Sunday–Thursday and `7` meant Saturday.
+  Schedules written with weekday *names* are unaffected; re-check
+  numeric weekdays. Weekday steps translate correctly (`1-5/2` →
+  `Mon,Wed,Fri`).
+- **Schedules are UTC everywhere.** Generated timers carry
+  `OnCalendar=… UTC`, matching `schedule run`. Before, timers followed
+  the host's local zone. Regenerate units with `vaultline timer install`.
+- **Timer services read secrets from `/etc/vaultline/<app>.env`**
+  (`EnvironmentFile=`, root-only `0600`). Services never saw the shell's
+  exports, so scheduled runs could not find their password. Create the
+  file and regenerate the units; `timer generate`/`install` print the
+  variable names it must define. Units never contain secrets.
+- **A restore that loses content fails.** A non-zero `restic restore`
+  that reports data errors (unreadable blobs, corrupt packs) now fails
+  the restore and promotes nothing; only metadata-only errors (e.g.
+  timestamps on Windows) are tolerated with a warning. Before, a
+  corrupted repository "restored successfully".
+- **`restore --from-engine` never overwrites** existing files at
+  `--target` (restic ≥ 0.17 defaults to overwriting): it stages and
+  promotes with the same no-overwrite rule as `restore`. Promotion
+  never writes through a dangling symlink, refuses a symlinked source
+  root, and drops setuid/setgid/sticky bits.
+- **A backup that could not read every file exits 1.** restic's exit 3
+  (snapshot made, some files unreadable) used to be reported as
+  "repository does not exist". The snapshot is now recorded, marked
+  `incomplete` with the unreadable items, and the run fails naming
+  them.
+- **A missing or non-file SQLite `path` fails the backup** instead of
+  silently capturing an empty database.
+- **Relative `excludes` apply only to the source that declares them**
+  (anchored under its paths); before, a files exclude such as `*.db`
+  also dropped database dumps.
+
+### Fixes
+
+- **Prune counts only snapshots that still exist.** Snapshots forgotten
+  out of band (or never recorded) no longer hold retention slots, so a
+  kept snapshot is never forgotten in their place; dry run and apply
+  plan identically and list the missing ones (`GONE`, JSON `missing`).
+- **Stale state-lock reclaim is race-free.** Two processes reclaiming
+  the same dead holder's lock could both proceed; reclaiming now takes
+  a `lock.reclaim` guard and re-checks the holder.
+- **State writes are durable.** `state.json` is written to a
+  per-process temp file, fsynced, renamed, and the directory fsynced
+  (unix), so a power loss cannot leave a truncated state.
+- **Windows CI runs the integration suites for real**: pinned,
+  checksum-verified restic, sqlite3 and rclone are installed and
+  `VAULTLINE_TEST_REQUIRE=1` makes a skip fail the job.
+
+### Earlier unreleased changes
+
 - **Security fix: a wrong repository password was printed.** The
   diagnostic for a rejected password interpolated the password *value*
   where it meant to name its environment variable ("check the

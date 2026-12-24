@@ -32,10 +32,20 @@ OpenSSH client and the openssl CLI. Two rules keep the results honest:
   harness) are listed by `cargo test --workspace -- --list --ignored`.
 - **A missing tool still skips with a note.** The harness counts that
   test as passed, and shows the note only with `--nocapture`. Set
-  `VAULTLINE_TEST_REQUIRE=1` and every skip fails the test instead. The
-  ubuntu CI job sets it and passes `--include-ignored`, so on Linux every
-  gated test either executes or fails the job. The Windows job skips
-  whatever is missing.
+  `VAULTLINE_TEST_REQUIRE=1` and every skip fails the test instead. Both
+  CI jobs set it. The ubuntu job also passes `--include-ignored`, so on
+  Linux every gated test either executes or fails the job. The Windows
+  job installs pinned, checksum-verified restic 0.20.0, sqlite3 3.55.0
+  and rclone 1.76.1, so every non-Docker test executes there too; the
+  Docker suites need Linux containers and are reported as *ignored*.
+- **Tests that cannot exist on Windows are compiled out, not skipped**
+  (`#[cfg(unix)]`), so they never count as passed there: the FTPS round
+  trip against vsftpd (a Linux server), the direct named-volume capture
+  (Linux docker-data paths), and the restore-promotion unit tests for
+  dangling symlinks, setuid/setgid/sticky bits and a symlinked source
+  root (unix permission and symlink semantics). They run on the ubuntu
+  job. `timer install` is tested for its refusal off Linux, and the
+  generated units are checked with `systemd-analyze` on Linux only.
 
 Locally, point the overrides at your tools:
 

@@ -105,7 +105,16 @@ machine payload).
 
 Every declared source, database, and volume executes — the snapshot's
 manifest records each capture path, and the run aborts (never silently
-skips) when a declared source has vanished (ADR-007).
+skips) when a declared source has vanished (ADR-007). A SQLite `path`
+that is missing or not a regular file fails the run before anything is
+captured.
+
+When restic could not read some source files (its exit 3), the
+snapshot it made is still recorded — marked `incomplete` with the
+unreadable items in the state file — but the run prints
+`backup INCOMPLETE`, emits the `backup_unreadable_items` metric, and
+exits 1 naming the first unreadable item. Fix the access problem and
+back up again.
 
 The state directory is `VAULTLINE_STATE_DIR`, else the platform data
 directory (`~/.local/state/vaultline` on Linux). A lockfile refuses
@@ -203,7 +212,14 @@ interpretation.
 `--from-engine` is the raw-recovery path (docs/disaster-recovery.md):
 the WHOLE engine snapshot lands in the target without the state record
 or the procedure — the selector is `latest`, a full engine id, or a
-unique short prefix. The procedure-driven restore needs the state
+unique short prefix. It stages under `<target>/.vaultline/` and promotes
+with the same rule as a procedure restore: an existing file is never
+overwritten (the run fails naming it).
+
+Any restore fails, and promotes nothing, when restic reports a data
+error (an unreadable blob, a corrupt pack). Metadata-only errors —
+timestamps, ownership, attributes the host cannot set, common on
+Windows — are reported as a warning and the restore proceeds. The procedure-driven restore needs the state
 record (back up the state directory).
 
 ### App checks (ADR-006)

@@ -6,9 +6,10 @@
 # round trips, the sidecar/pause-first volume proofs, the SFTP and
 # named-volume proofs) are #[ignore]d by default and run on the ubuntu job
 # with --include-ignored, where Docker, the database clients, the OpenSSH
-# client and rclone are present. On ubuntu VAULTLINE_TEST_REQUIRE=1 makes
-# any skip fail the job; on windows suites skip where a tool is absent
-# (docs/testing.md).
+# client and rclone are present. Both jobs set VAULTLINE_TEST_REQUIRE=1, so
+# any skip fails the job. Windows installs pinned restic, sqlite3 and rclone
+# and runs every non-Docker test; the Docker suites need Linux containers
+# and stay #[ignore]d there, reported as ignored (docs/testing.md).
 #
 # Trigger map: pushes to master and v* tags run the full gates; pull requests
 # run the same gates pre-merge.
@@ -68,6 +69,42 @@ jobs:
       # EXECUTE here; the proof's reachability gate still skips
       # honestly wherever traversal genuinely cannot work (Docker
       # Desktop VMs).
+      # Windows: the same pinned engine and tools, each checksum-verified
+      # (restic and rclone against their release SHA256SUMS; sqlite3
+      # against its SHA3-256 on sqlite.org, pinned here as SHA-256).
+      - name: Install test tools (windows, pinned)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP 'vaultline-tools'
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          $pins = @(
+            @{ url = 'https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_windows_amd64.zip'
+               sha = 'bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe'
+               exe = 'restic_0.20.0_windows_amd64.exe'; as = 'restic.exe' },
+            @{ url = 'https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-windows-amd64.zip'
+               sha = 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8'
+               exe = 'rclone-v1.76.1-windows-amd64/rclone.exe'; as = 'rclone.exe' },
+            @{ url = 'https://www.sqlite.org/2026/sqlite-tools-win-x64-3550000.zip'
+               sha = 'dc37d68b0009281e489531dbd76b078161e5d002a08056ec4f79e6e31542ebfe'
+               exe = 'sqlite3.exe'; as = 'sqlite3.exe' }
+          )
+          foreach ($pin in $pins) {
+            $zip = Join-Path $env:RUNNER_TEMP 'tool.zip'
+            $out = Join-Path $env:RUNNER_TEMP 'tool'
+            Invoke-WebRequest -Uri $pin.url -OutFile $zip
+            $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $pin.sha) { throw "checksum mismatch for $($pin.url): $actual" }
+            Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+            Expand-Archive $zip -DestinationPath $out
+            Move-Item (Join-Path $out $pin.exe) (Join-Path $tools $pin.as) -Force
+            Remove-Item -Recurse -Force $zip, $out
+          }
+          Add-Content $env:GITHUB_PATH $tools
+          & (Join-Path $tools 'restic.exe') version
+          & (Join-Path $tools 'rclone.exe') version
+          & (Join-Path $tools 'sqlite3.exe') --version
       # Real FTPS servers (vsftpd, explicit + implicit TLS, encrypted data
       # channel enforced) for the FTPS round trip in tests/remote_storage.rs.
       - name: Start FTPS servers (ubuntu)
@@ -90,10 +127,14 @@ jobs:
           VAULTLINE_TEST_REQUIRE: '1'
           VAULTLINE_TEST_VSFTPD_DIR: ${{ runner.temp }}/vsftpd
         run: cargo test --workspace -- --include-ignored
-      # Windows: integration suites skip where a tool is absent; the Docker
-      # suites are reported as ignored, never as passed.
-      - name: Tests (windows)
+      # Windows: every non-Docker test must execute (a skip fails); the
+      # Docker suites are reported as ignored, never as passed. Tests that
+      # cannot exist on Windows are compiled out (#[cfg(unix)]) and listed
+      # in docs/testing.md.
+      - name: Tests (windows — every non-Docker test must execute)
         if: runner.os != 'Linux'
+        env:
+          VAULTLINE_TEST_REQUIRE: '1'
         run: cargo test --workspace
 
   verify:

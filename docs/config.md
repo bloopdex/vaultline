@@ -35,7 +35,8 @@ application:
     files:
       - name: uploads            # unique among all sources
         paths: ["/srv/thornwa/uploads"]
-        excludes: ["**/*.tmp"]
+        excludes: ["**/*.tmp"]       # relative patterns apply under
+                                     # THIS source's paths only
         # quiesce: { command: sync, args: [] }   # optional, shell-free argv
     git:
       - name: code
