@@ -10,6 +10,7 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   is too old. Vaultline 2.0.x keeps supporting it.
 - **New exit codes** ([docs/exit-codes.md](docs/exit-codes.md)):
   - 3 for an incomplete backup;
+  - 4 for a failed verification (L3–L6, and app checks);
   - 5 when a lock is held;
   - 6 for a missing or rejected credential;
   - 7 for a missing repository;
