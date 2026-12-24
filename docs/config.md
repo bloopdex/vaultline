@@ -64,7 +64,8 @@ application:
     - name: thornwa_pgdata
       capture: direct            # direct | sidecar | pause-first
       # container: app           # pause-first only: the writer to pause
-      # image: alpine:3.20       # sidecar only: the capture container
+      # image: alpine:3.20       # sidecar only: the capture container,
+      #                          # also used by the restore containers
       #                          # (defaults to `alpine`; pin it on
       #                          # air-gapped hosts)
 
@@ -151,12 +152,14 @@ application:
       - restore_files: { source: uploads, target: "/srv/thornwa/uploads" }
       - restore_database: { database: main, target_database: thornwa }
       - restore_volume: { volume: thornwa_pgdata }
-      - wait_healthy: { url: "http://localhost:3000/health" }
+      - wait_healthy: { url: "http://localhost:3000/health" }  # http:// only
 
     # --- cross-platform restore (ADR-008) ---------------------------------
     # path_map:                  # declared (production) target prefixes
     #   - from: /srv             # translated to THIS host's layout;
-    #     to: C:/srv             # longest prefix wins
+    #     to: C:/srv             # longest prefix wins, whole path
+    #                            # components only (/srv/app never
+    #                            # matches /srv/application)
 ```
 
 ## Secrets
@@ -175,7 +178,10 @@ appears in the file:
   stdin (never argv) and hands it to rclone as `RCLONE_FTP_PASS` on the
   child process only. The obscured form is reversible encoding, not
   protection; it is never logged.
-- `databases[].url_env` (server databases) — the connection string.
+- `databases[].url_env` (server databases) — the connection string. In
+  the URI form, percent-encode reserved characters in the user name and
+  password (`p@ss` → `p%40ss`), as libpq expects; Vaultline decodes them
+  (since 2.0.2; a `%` not followed by two hex digits stays literal).
 
 Validation forbids literal credentials (`must name the environment
 variable … (never a literal)`); the generated templates carry env-var
@@ -255,7 +261,13 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
 - restore: every step's referenced source/database/volume must exist in
   the definition; `restore_files` targets, `restore_database` targets
   (SQLite), and `wait_healthy` URLs non-empty; path-map halves
-  non-empty with unique `from` prefixes
+  non-empty with unique `from` prefixes. A `wait_healthy` URL must be
+  plain `http://`: there is no TLS client, so an `https://` URL is a
+  validation warning and the restore refuses it (before 2.0.2 it was
+  probed as plain HTTP on port 80, a different endpoint)
+- s3: a plain `http://` endpoint is accepted with a warning (requests
+  and the access key id travel unencrypted; contents stay
+  restic-encrypted)
 - volumes: `pause-first` requires `container` (the writer to pause);
   `container` with any other capture is rejected (a meaningless field
   is never silently ignored)

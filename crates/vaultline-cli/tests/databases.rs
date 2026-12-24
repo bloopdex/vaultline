@@ -1171,6 +1171,177 @@ fn docker_volume_restores_through_the_reverse_sidecar() {
         .output();
 }
 
+/// Run `sh -c <script>` in a throwaway container with the volume at /v.
+fn in_volume(volume: &str, mode: &str, script: &str) -> std::process::Output {
+    Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-v",
+            &format!("{volume}:/v:{mode}"),
+            "alpine",
+            "sh",
+            "-c",
+            script,
+        ])
+        .output()
+        .expect("docker run")
+}
+
+/// Audit M9: a volume restore onto a FRESH host (the volume does not exist
+/// yet) failed at `docker volume inspect` before copying anything. The
+/// declared image is used by the restore containers too.
+#[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
+fn a_docker_volume_restores_onto_a_fresh_host() {
+    if restic_bin().is_none() {
+        skip("restic not available");
+        return;
+    }
+    if docker_available().is_none() {
+        skip("docker not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    let volume = format!("vl-fresh-{}", std::process::id());
+    let _ = Command::new("docker")
+        .args(["volume", "rm", &volume])
+        .output();
+    assert!(
+        in_volume(&volume, "rw", "echo payload > /v/data.txt")
+            .status
+            .success()
+    );
+    append_database(
+        &fixture.config,
+        &format!(
+            r#"
+  volumes:
+    - name: "{volume}"
+      capture: sidecar
+      image: alpine:3.20
+  restore:
+    steps:
+      - restore_volume: {{ volume: "{volume}" }}
+"#,
+        ),
+    );
+    vaultline()
+        .args(["backup", "run", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+
+    // The fresh host: the volume itself is gone.
+    let removed = Command::new("docker")
+        .args(["volume", "rm", &volume])
+        .output()
+        .expect("rm");
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    vaultline()
+        .args(["restore", "latest", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(fixture._dir.path().join("restore-target"))
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("restore complete"));
+    let read_back = in_volume(&volume, "ro", "cat /v/data.txt");
+    assert_eq!(String::from_utf8_lossy(&read_back.stdout).trim(), "payload");
+    let _ = Command::new("docker")
+        .args(["volume", "rm", &volume])
+        .output();
+}
+
+/// Found during the 2.0.2 M9 work: the L6 rehearsal mirrors path targets
+/// under its root, but restored docker volumes into the LIVE volume. A
+/// rehearsal must never touch production.
+#[test]
+#[ignore = "requires Docker: run with `cargo test -- --include-ignored` (docs/testing.md)"]
+fn an_l6_rehearsal_never_writes_into_the_live_docker_volume() {
+    if restic_bin().is_none() {
+        skip("restic not available");
+        return;
+    }
+    if docker_available().is_none() {
+        skip("docker not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    let volume = format!("vl-rehearse-{}", std::process::id());
+    let _ = Command::new("docker")
+        .args(["volume", "rm", &volume])
+        .output();
+    assert!(
+        in_volume(&volume, "rw", "echo payload > /v/data.txt")
+            .status
+            .success()
+    );
+    let rehearsal_root = fixture._dir.path().join("rehearsal");
+    std::fs::create_dir_all(&rehearsal_root).expect("rehearsal root");
+    let contents = std::fs::read_to_string(&fixture.config)
+        .expect("config")
+        .replace("level: 2", "level: 6");
+    std::fs::write(&fixture.config, contents).expect("config");
+    append_database(
+        &fixture.config,
+        &format!(
+            r#"
+  volumes:
+    - name: "{volume}"
+      capture: sidecar
+  rehearsal:
+    target: "{root}"
+  restore:
+    steps:
+      - restore_volume: {{ volume: "{volume}" }}
+"#,
+            root = rehearsal_root.display().to_string().replace('\\', "/"),
+        ),
+    );
+    vaultline()
+        .args(["backup", "run", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+
+    // Production loses the file after the backup; the rehearsal must not
+    // put it back there.
+    assert!(in_volume(&volume, "rw", "rm /v/data.txt").status.success());
+    vaultline()
+        .args(["backup", "verify", "latest", "--config"])
+        .arg(&fixture.config)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+
+    let live = in_volume(&volume, "ro", "ls /v");
+    assert_eq!(
+        String::from_utf8_lossy(&live.stdout).trim(),
+        "",
+        "the rehearsal wrote into the live volume"
+    );
+    assert!(
+        find_file(&rehearsal_root, "data.txt").is_some(),
+        "the rehearsal mirror holds the volume's content"
+    );
+    let _ = Command::new("docker")
+        .args(["volume", "rm", &volume])
+        .output();
+}
+
 fn sqlite_block(path: &Path) -> String {
     format!(
         r#"

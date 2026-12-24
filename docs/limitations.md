@@ -194,3 +194,102 @@ ADR-008 amendments). What remains:
   `VAULTLINE_PGRESTORE` at them. Observed on CI: client 18 against a
   version 11 server fails this way; client 18 against an 18 server
   passes (`postgresql_restore_round_trip`, run 50053037416).
+
+## A signal leaves pause-first containers paused and dumps on disk
+
+- **What is missing**: signal handling. SIGTERM or Ctrl-C (a manual
+  stop, a systemd stop or timeout) ends Vaultline without its cleanup.
+- **Why**: the cleanup runs when a capture finishes or fails (the
+  pause guard unpauses on drop; staging directories are deleted on
+  drop), and a signal skips it. Handling signals safely needs
+  cancellation through every subprocess, which is 3.0 work (design
+  D-5), not a patch.
+- **What happens instead**: a pause-first writer container can stay
+  paused, and staged database dumps stay in the temporary directory
+  (created owner-only, 0700, on unix). The generated units are
+  `Type=oneshot`, which systemd never times out by default, so a
+  scheduled run is signalled only when it is stopped (manually, or at
+  shutdown).
+- **How to recover**: `docker unpause <container>`; remove the
+  leftover `.tmp*` staging directories from the temporary directory.
+- **With restic 0.16.4** (Ubuntu 24.04's package), the SIGTERM also
+  kills restic without cleanup, and the repository stays locked: the
+  next run, `check` or prune fails as locked. restic 0.17 and newer
+  remove their lock on SIGTERM (observed on 0.16.4, 0.17.1, 0.18.1 and
+  0.20.0; `docs/3.0/probes/` on the 3.0 design branch). Recover with
+  `vaultline backup unlock`.
+
+## `backup list` shows snapshots a prune forgot
+
+- **What is missing**: a forgotten marker. `backup list` (text and
+  `--json`) and `restore <id> --dry-run` include snapshots that an
+  applied `backup prune` forgot. `status` counts them as pruned.
+- **Why**: snapshot records are immutable and a prune is recorded
+  separately; the listing does not consult the prune records. Found in
+  the 2.0.2 release smoke; present since prune was added.
+- **What happens instead**: a restore of such a snapshot fails when
+  restic does not find it. Nothing is deleted or overwritten.
+- **How to check**: `vaultline status` gives the pruned count; the
+  `prunes` records in the state file name the forgotten snapshots.
+
+## Health checks are plain HTTP only
+
+- **What is missing**: HTTPS for `wait_healthy`.
+- **Why**: Vaultline has no TLS client, and adding one is a new
+  dependency, not a patch-release change.
+- **What happens instead**: since 2.0.2 an `https://` URL is a
+  validation warning and the restore refuses it before probing. Before,
+  it was probed as plain HTTP on port 80, which checks a different
+  endpoint than the one declared.
+- **How to avoid it**: point the check at the application's local plain
+  HTTP port (e.g. `http://127.0.0.1:3000/health`).
+
+## Downgrading below 2.0.1 erases newer state fields
+
+- **What is missing**: preservation of unknown state fields (audit M4).
+  A binary rewrites `state.json` with only the fields it knows.
+- **Why**: 2.0.0 and earlier are released and cannot be changed.
+- **What happens instead**: running 2.0.0 after 2.0.1 or 2.0.2 drops
+  fields such as a pending reclamation (`reclaimed: false`) or a
+  partial backup's `incomplete` list. 2.0.2 adds no state fields, so
+  moving between 2.0.1 and 2.0.2 loses nothing. Every 2.x binary
+  refuses a state file whose `version` is not 1, so a future state
+  version is refused rather than erased.
+- **Rule for the 2.0.x line**: a maintenance release that must add a
+  state field bumps the state version instead, so older binaries refuse
+  the file. Do not downgrade below 2.0.1; it also reintroduces the
+  password disclosure (GHSA-qhhv-hjvj-4pwq).
+
+## Database dumps are held in memory; mysqldump output is not validated
+
+- **What is missing**: streaming the dump to disk, and a format check
+  of `mysqldump` output like the `PGDMP` header check for pg_dump.
+- **Why**: the dump is captured from the tool's stdout in one piece,
+  then written to the staging file. Streaming changes the capture path
+  (3.0 design D-5, `backup --stdin-from-command`).
+- **What happens instead**: a dump needs as much free memory as its
+  size. A mysqldump that exits 0 is trusted.
+
+## A declared `known_hosts` does not exclude the system-wide file
+
+- **What is missing**: making the declared file the only source of
+  trusted host keys.
+- **Why**: ssh consults `GlobalKnownHostsFile` and `KnownHostsCommand`
+  as well. Disabling them portably is not possible:
+  `KnownHostsCommand=none` is unknown to OpenSSH before 8.5, which
+  would break SFTP there.
+- **What happens instead**: a key listed in `/etc/ssh/ssh_known_hosts`
+  (or returned by a configured command) is also accepted. Both are
+  controlled by the host's administrator.
+
+## Git mirrors carry the remote URL into the snapshot
+
+- **What is missing**: stripping credentials from a mirrored remote.
+- **Why**: a mirror clone records its remote in its own `config`, and
+  that file is part of the captured repository.
+- **What happens instead**: a token written inline in `remote:`
+  (`https://user:token@host/…`) is stored, restic-encrypted, in every
+  snapshot, and is visible in process listings while git runs. Error
+  messages redact it (since 2.0.2).
+- **How to avoid it**: keep tokens out of the URL; use a git credential
+  helper or an SSH deploy key.

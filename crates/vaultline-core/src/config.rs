@@ -606,6 +606,9 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                     ));
                 }
             }
+            if is_plaintext_s3(app.storage.endpoint.as_deref()) {
+                warnings.push(Warning::new(PLAINTEXT_S3_WARNING));
+            }
         }
         WireStorageKind::Sftp => {
             if app.storage.host.as_deref().unwrap_or("").is_empty() {
@@ -877,6 +880,12 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                         format!("{base}.wait_healthy.url"),
                         "must not be empty",
                     ));
+                } else if url.starts_with("https://") {
+                    // A warning, not an error: every command validates,
+                    // and a restore-only URL must not stop backups.
+                    warnings.push(Warning::new(format!(
+                        "{base}.wait_healthy.url: https health checks are not supported (no TLS client); the restore will refuse \"{url}\" — use the application's plain http:// endpoint"
+                    )));
                 }
             }
         }
@@ -921,6 +930,16 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         errors,
         warnings,
     }
+}
+
+/// The plaintext-S3 warning: reported by `validate` and logged by every
+/// run, as for plaintext FTP. Allowed (a LAN MinIO is a real setup), never
+/// silent.
+pub const PLAINTEXT_S3_WARNING: &str = "application.storage.endpoint uses plain http:// — S3 requests, the access key id and repository metadata cross the network unencrypted (the contents stay restic-encrypted, and the secret key itself is never sent). Use an https:// endpoint unless the server is on a trusted network";
+
+/// Whether an S3 endpoint is plain HTTP (case-insensitive scheme).
+pub fn is_plaintext_s3(endpoint: Option<&str>) -> bool {
+    endpoint.is_some_and(|e| e.len() >= 7 && e[..7].eq_ignore_ascii_case("http://"))
 }
 
 /// The plaintext-FTP warning (ADR-011): reported by `validate` and logged by
@@ -1879,6 +1898,40 @@ application:
             .find(|e| e.path == "application.storage.tls")
             .expect("tls error");
         assert!(error.message.contains("plaintext"), "{error}");
+    }
+
+    #[test]
+    fn s3_over_plain_http_is_valid_but_warns() {
+        let s3 = "  storage:\n    kind: s3\n    bucket: backups\n    access_key_env: AK\n    secret_key_env: SK\n    endpoint: ";
+        let plain = with_storage(&format!("{s3}HTTP://minio.lan:9000"));
+        assert!(plain.is_valid(), "{:?}", plain.errors);
+        assert_eq!(plain.warnings.len(), 1, "{:?}", plain.warnings);
+        assert!(plain.warnings[0].message.contains("unencrypted"));
+        let tls = with_storage(&format!("{s3}https://s3.example.com"));
+        assert!(tls.is_valid(), "{:?}", tls.errors);
+        assert!(tls.warnings.is_empty(), "{:?}", tls.warnings);
+    }
+
+    #[test]
+    fn https_health_checks_warn_but_do_not_fail_validation() {
+        // Audit M8: https was probed as plain HTTP on port 80. Every
+        // command validates, so a restore-only URL warns instead of
+        // blocking backups; the restore itself refuses it.
+        let contents = VALID.replace(
+            "http://localhost:3000/health",
+            "https://app.example.com/health",
+        );
+        assert_ne!(contents, VALID, "the fixture declares a wait_healthy step");
+        let outcome = validate(parse_str(&contents).expect("parse"));
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("https health checks are not supported")),
+            "{:?}",
+            outcome.warnings
+        );
     }
 
     /// Plaintext is allowed — as a deliberate choice that always warns.
