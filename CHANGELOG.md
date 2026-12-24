@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (2.0.x)
+## 2.0.3 — 2026-12-24
+
+A narrowly scoped maintenance release on the 2.0.x line: one diagnosis
+fix for restic 0.16.4, and CI coverage for restic 0.16.4 and 0.17.1. No
+behavior change on any other restic version, no state or config format
+change. The security advisory GHSA-qhhv-hjvj-4pwq is unchanged:
+affected 0.8.0–2.0.0, fixed in 2.0.1.
 
 ### Fixes
 - With restic 0.16.4 (Ubuntu 24.04's package), a missing repository is
