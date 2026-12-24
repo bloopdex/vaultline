@@ -134,11 +134,24 @@ fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<String> {
 /// The hint printed after writing units: which variables the env file must
 /// define (names, never values).
 fn env_hint(app: &vaultline_core::model::Application) -> String {
-    format!(
+    let names = secret_env_names(app);
+    let mut hint = format!(
         "secrets: the services read {} from {} — create it as root with `KEY=value` lines and `chmod 600` (the unit files never contain secrets)",
-        secret_env_names(app).join(", "),
+        names.join(", "),
         env_file(app)
-    )
+    );
+    let hyphenated: Vec<&str> = names
+        .iter()
+        .filter(|n| n.contains('-'))
+        .map(String::as_str)
+        .collect();
+    if !hyphenated.is_empty() {
+        hint.push_str(&format!(
+            "\nwarning: systemd ignores variable names containing '-' ({}); rename them in the configuration (e.g. '-' → '_')",
+            hyphenated.join(", ")
+        ));
+    }
+    hint
 }
 
 /// Build the unit pair for one job: (service contents, timer contents,

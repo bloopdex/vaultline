@@ -1035,13 +1035,15 @@ pub fn read_config_file(path: &Path) -> Result<String> {
 
 /// Load a configuration file end to end: read, parse, validate, convert.
 /// Validation failures are aggregated into one [`VaultlineError`].
-/// Portable environment-variable name syntax: `[A-Za-z_][A-Za-z0-9_]*`.
+/// Environment-variable name syntax: `[A-Za-z_][A-Za-z0-9_-]*`. The `-`
+/// is tolerated because templates before 2.0.1 derived names like
+/// `RESTIC_PASSWORD_MY-APP` from hyphenated application names.
 fn is_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub fn load(path: &Path) -> Result<Application> {
@@ -1693,7 +1695,12 @@ application:
         assert!(is_env_name("RESTIC_PASSWORD_THORNWA"));
         assert!(is_env_name("_x1"));
         assert!(!is_env_name("1X"));
-        assert!(!is_env_name("us-east-1"));
+        assert!(
+            is_env_name("RESTIC_PASSWORD_MY-APP"),
+            "pre-2.0.1 template names"
+        );
+        assert!(!is_env_name("us east 1"));
+        assert!(!is_env_name("pa/ss"));
     }
 
     #[test]
