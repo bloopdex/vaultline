@@ -92,7 +92,13 @@ result that was not observed.
   365 passed, 1 failed (`malicious_symlink_does_not_escape`, no symlink
   privilege here), 18 ignored (15 Docker, the 0.16.4 refusal test, the
   two 2.x downgrade tests).
-- **CI:** pending.
+- **CI** (run 51681258750, commit `be83413`): Linux 0.17.1 / 0.18.1 /
+  0.20.0 each 387 passed, 0 failed, 0 ignored, with
+  `v2_config_is_refused_by_the_2x_parser` and
+  `v2_state_is_refused_by_the_2x_binary` executed in all three against
+  the checksum-verified 2.0.3 binary; Windows 366 passed, 0 failed, 18
+  ignored (15 Docker, the 0.16.4 refusal test, the two 2.x downgrade
+  tests); 0.16.4 refusal job 1 passed; supply chain passed.
 - **Not yet / decided:**
   - `missing_history_is_unknown_health` belongs to `status` health
     (Phase 5); `history` reports a missing file as `exists: false`;
