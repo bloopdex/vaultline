@@ -29,9 +29,12 @@ threat → boundary → defense → status.
     storage credentials can delete or replace repository files. restic
     detects tampering, but cannot undo a deletion.
   - **SFTP**: the server's host key is verified by OpenSSH. With
-    `known_hosts` declared, that file is authoritative
-    (`StrictHostKeyChecking=yes`, which overrides `~/.ssh/config`): an
-    unknown or changed key fails and is never learned. Without it, the
+    `known_hosts` declared, that file replaces the user's known-hosts
+    file (`StrictHostKeyChecking=yes`, which overrides `~/.ssh/config`):
+    an unknown or changed key fails and is never learned. ssh still
+    also accepts a key from the system-wide known-hosts file and from a
+    configured `KnownHostsCommand`; both are admin-controlled
+    (`docs/limitations.md`). Without it, the
     user's ssh configuration governs (an `accept-new` setting there means
     trust-on-first-use; declare `known_hosts` to rule that out). Hosts
     that could reach ssh's argv as an option (a leading `-`) are
