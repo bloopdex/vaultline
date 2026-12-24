@@ -1,6 +1,8 @@
 # ADR-014 — An optional dashboard image over a local API
 
-*Status: accepted · recorded 2026-12-24 · amends ADR-013 decision 4*
+*Status: accepted · recorded 2026-12-24 · amends ADR-013 decision 4 ·
+points 3, 5, 7 and 8 amended after review: see
+[DECISIONS §12](../3.0/VAULTLINE-3.0-DECISIONS.md)*
 
 ## Context
 

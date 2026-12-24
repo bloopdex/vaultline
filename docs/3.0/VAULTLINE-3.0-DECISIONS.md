@@ -13,7 +13,7 @@ The product promise this design serves:
 
 ---
 
-## 1. Domain model
+## 1. Domain model *(amended, §12.4, §12.7)*
 
 Vaultline keeps these facts separate. Each one is a distinct record in
 history (§3), and no record implies another.
@@ -68,7 +68,7 @@ reason.
 
 ---
 
-## 2. Manifest format, tagging and discovery (D-1, final)
+## 2. Manifest format, tagging and discovery (D-1, final) *(amended, §12.3, §12.6)*
 
 Evidence: [probes §5](probes/RESTIC-PROBES.md).
 
@@ -177,7 +177,7 @@ millisecond precision).
 - **Tests:** `history_line_is_newline_terminated_and_bounded`,
   `history_long_message_is_truncated`.
 
-### 3.3 Concurrent writers
+### 3.3 Concurrent writers *(amended, §12.7, §12.8)*
 
 - Only a holder of the state lock (`StateLock`, one per state
   directory) appends, rotates or repairs. Every command that writes
@@ -206,7 +206,7 @@ millisecond precision).
   `malformed_middle_line_is_counted_not_fatal`,
   `unclosed_start_is_closed_as_interrupted`.
 
-### 3.5 Rotation and retention
+### 3.5 Rotation and retention *(amended, §12.11)*
 
 - **The cap:** 2000 lines or 4 MiB, whichever is first. It is checked
   before each `started` append.
@@ -262,12 +262,12 @@ millisecond precision).
 
 ---
 
-## 4. Exit codes and the JSON contract (D-9, final)
+## 4. Exit codes and the JSON contract (D-9, final) *(amended, §12.9)*
 
 | Code | Meaning | Categories |
 |---|---|---|
 | 0 | Success | — |
-| 1 | Operational failure not covered below | `storage-io`, `network`, `source-unreadable`, `dump-failed`, `hook-failed`, `restore-conflict`, `internal` |
+| 1 | Operational failure not covered below | `io`, `operational`, `storage-io`, `network`, `source-unreadable`, `dump-failed`, `hook-failed`, `restore-conflict`, `internal` |
 | 2 | Usage, configuration or validation error (clap usage errors included) | `config`, `usage` |
 | 3 | Partial: the operation finished, and something is missing | `partial`, `history-io`, `manifest-unverified` |
 | 4 | Verification failed: data or repository is suspect | `verification-failed` |
@@ -295,6 +295,10 @@ millisecond precision).
   fields absent.
 - The categories are stable: they may be added to, never renamed.
   `exit_code` always matches the process exit status.
+- One documented exception to "messages never decide": `restic init` on
+  an existing repository exits 1 with "already exists", and restic has
+  no code for it. Probing first would hang on a missing s3 bucket, so
+  `init` treats that message as success.
 - **Tests:** `exit_code_table` (one fixture per category, asserting the
   code and the JSON `category`), JSON snapshot tests per command, and
   `json_stdout_is_one_document` (stdout parses as exactly one value).
@@ -374,7 +378,7 @@ Each has a test.
 
 ---
 
-## 7. Dashboard and local API (D-10)
+## 7. Dashboard and local API (D-10) *(amended, §12.1, §12.2, §12.5, §12.8, §12.10)*
 
 The full decision is [ADR-014](../adr/014-dashboard-and-local-api.md).
 In brief:
@@ -496,3 +500,101 @@ In brief:
    then rolled back with the documented steps.
 6. The published binaries, checksums, installers and image are
    verified from a clean download.
+
+---
+
+## 12. Review amendments (2026-12-24)
+
+A fresh-context review of §1–§11 and ADR-014 found the defects below.
+Each amendment supersedes the text it names. The affected sections are
+marked *(amended)*.
+
+1. **The API cannot be a back door to command execution** (§6.6, §7,
+   ADR-014 §7).
+   - Configs already contain commands (`quiesce.command`, app checks),
+     and later hooks and credential commands. An unrestricted config
+     `PUT` would let a token holder run anything.
+   - So config writes are **off by default**. `serve
+     --allow-config-write` enables them.
+   - Even then, a write may change only `retention`, `schedule` and
+     `verification` (`level`, `schedule`). The server compares the
+     candidate with the current file after setting those fields back to
+     their current values. Any other difference is refused with HTTP
+     403, naming the first differing path.
+   - Storage, sources, commands, credentials and restore steps are
+     edited on the host, in the file.
+   - The documentation says plainly: the token allows running backups,
+     verifications and restores as the user who runs `serve`.
+2. **nginx must not widen exposure** (ADR-014 §8).
+   - The image listens on `127.0.0.1:8080` by default
+     (`VAULTLINE_DASHBOARD_LISTEN`).
+   - nginx answers only for the host names in `VAULTLINE_DASHBOARD_HOSTS`
+     (default `localhost 127.0.0.1`). Any other `Host` gets 421, which
+     blocks DNS rebinding through the proxy.
+   - Exposing the dashboard beyond loopback is an explicit setting, with
+     a reverse proxy for TLS, as for `serve`.
+3. **The manifest is its own type** (§2 Schema).
+   - It holds only what is known before restic runs: the Vaultline id,
+     `app`, `policy`, `started_at`, the source manifest, capture and dump
+     paths, the database metadata, the restore metadata and the config
+     metadata.
+   - It does not hold the engine id, the completion time, `incomplete`
+     or `integrity`.
+   - `state rebuild` takes the engine id and time from the snapshot
+     listing. Completeness is **unknown** unless history records it.
+     Health treats an unknown completeness as a WARN reason, never as
+     complete.
+4. **`recoverable: yes` needs more** (§1).
+   - Also required: no failed `check` and no failed `verify` of that
+     snapshot since it was made, and an online reconciliation in this
+     run.
+   - With `--offline`, or when reconciliation fails, it is `unknown`.
+   - A failed `check` is a FAIL reason in health (added to D-7's list).
+5. **Cancellation never orphans restic, and the server writes no
+   history** (ADR-014 §5).
+   - On unix, cancel sends SIGTERM to the child. The child forwards it
+     to restic (D-5) and writes its own `finished` line.
+   - On Windows, cancel runs `taskkill /T /F /PID <child>`, which ends
+     the whole process tree, restic included. The child cannot record a
+     result, so the next lock holder closes the operation as
+     `interrupted` (§3.4). The dead holder's lock is then reclaimed by
+     the existing rule.
+   - The server never appends to history.
+6. **Readers reconcile in memory only** (§2 Crash safety). `status`,
+   `doctor` and the API reconcile without saving. Adopting snapshots
+   into state happens only in commands that hold the state lock.
+7. **"running" comes from the lock record** (§1, §3.3). The state lock
+   file also records the `op` id and the application. A reader shows an
+   unclosed `started` as `running` only when the lock names that op id
+   and its holder is alive. Otherwise it is `interrupted (unclosed)`.
+8. **Lock contention is not in history** (§3.3, D-5).
+   - A run that cannot take the state lock cannot append. It reports
+     `lock-busy` on stderr and with exit 5 only, and the docs say so.
+   - The state lock is not retried. `--retry-lock` applies only to
+     restic's repository lock.
+   - The API starts operations asynchronously: `POST` returns 202 with
+     an operation id. `lock-busy` appears in that operation's result.
+     The API returns 409 only when the server itself already runs an
+     operation for that application.
+9. **`status` exit rule** (§4).
+   - A usage error, or any invalid config, exits 2.
+   - Otherwise, an application whose state, history or repository
+     cannot be read is UNKNOWN for that application, with the error as
+     the reason, and does not abort the others.
+   - The exit code is then the worst health state, FAIL (11) > UNKNOWN
+     (12) > WARN (10) > OK (0).
+10. **API config writes are conditional** (§7, ADR-014 §7).
+    - A write keeps a rolling `<file>.bak`, which is overwritten on each
+      write. It is separate from migration's `.v1.bak`.
+    - The request must carry the exact text it edited as `base`. When
+      the file on disk differs from `base`, the write is refused with
+      409, so a concurrent hand edit is never overwritten.
+11. **Rotation keeps successes and is crash-ordered** (§3.5).
+    - Carried forward: the newest `finished` of every kind, plus the
+      newest `success` of every kind, and of `verify` per level.
+    - Order: write and rename the archive first, then the main file.
+    - A crash in between duplicates lines across the two files. Readers
+      de-duplicate by `seq`.
+12. **Leak tests use hostile secrets** (§2, §3.7, §6.1). Test secrets
+    contain `"`, `\`, `@`, `%`, `:` and a space. The test greps for the
+    raw value, its JSON-escaped form and its percent-encoded form.
