@@ -212,6 +212,25 @@ ADR-008 amendments). What remains:
   shutdown).
 - **How to recover**: `docker unpause <container>`; remove the
   leftover `.tmp*` staging directories from the temporary directory.
+- **With restic 0.16.4** (Ubuntu 24.04's package), the SIGTERM also
+  kills restic without cleanup, and the repository stays locked: the
+  next run, `check` or prune fails as locked. restic 0.17 and newer
+  remove their lock on SIGTERM (observed on 0.16.4, 0.17.1, 0.18.1 and
+  0.20.0; `docs/3.0/probes/` on the 3.0 design branch). Recover with
+  `vaultline backup unlock`.
+
+## `backup list` shows snapshots a prune forgot
+
+- **What is missing**: a forgotten marker. `backup list` (text and
+  `--json`) and `restore <id> --dry-run` include snapshots that an
+  applied `backup prune` forgot. `status` counts them as pruned.
+- **Why**: snapshot records are immutable and a prune is recorded
+  separately; the listing does not consult the prune records. Found in
+  the 2.0.2 release smoke; present since prune was added.
+- **What happens instead**: a restore of such a snapshot fails when
+  restic does not find it. Nothing is deleted or overwritten.
+- **How to check**: `vaultline status` gives the pruned count; the
+  `prunes` records in the state file name the forgotten snapshots.
 
 ## Health checks are plain HTTP only
 
