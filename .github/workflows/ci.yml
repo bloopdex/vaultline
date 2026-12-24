@@ -169,7 +169,8 @@ jobs:
         env:
           VAULTLINE_TEST_REQUIRE: '1'
           VAULTLINE_TEST_VSFTPD_DIR: ${{ runner.temp }}/vsftpd
-        run: cargo test --workspace --no-fail-fast -- --include-ignored
+        # The refusal test needs restic below the floor: only its own job runs it.
+        run: cargo test --workspace --no-fail-fast -- --include-ignored --skip installed_restic_below_the_floor_is_refused
       # restic below the 3.0 floor: the one test that proves the refusal.
       - name: Refusal test (restic below the floor)
         if: matrix.refusal_only

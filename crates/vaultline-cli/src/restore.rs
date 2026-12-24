@@ -1189,8 +1189,9 @@ fn run_app_checks(app: &Application, root: &Path) -> Result<Vec<String>> {
         if output.status.success() {
             notes.push(format!("app check \"{}\" passed", check.name));
         } else {
-            return Err(VaultlineError::new(
+            return Err(VaultlineError::categorized(
                 ErrorKind::Operational,
+                vaultline_core::error::Category::VerificationFailed,
                 format!(
                     "app check \"{}\" FAILED: {}",
                     check.name,
@@ -1903,8 +1904,9 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
             })
     });
     if !engine_has_snapshot {
-        return Err(VaultlineError::new(
+        return Err(VaultlineError::categorized(
             ErrorKind::Operational,
+            vaultline_core::error::Category::VerificationFailed,
             format!(
                 "verification FAILED at L3: the engine no longer has snapshot {}",
                 snapshot.engine_snapshot.snapshot_id
@@ -1969,8 +1971,9 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
         checks.extend(l4_notes);
         reached = vaultline_core::model::VerificationLevel::L4;
         if !mismatches.is_empty() {
-            return Err(VaultlineError::new(
+            return Err(VaultlineError::categorized(
                 ErrorKind::Operational,
+                vaultline_core::error::Category::VerificationFailed,
                 format!(
                     "verification FAILED at L4: {} mismatch(es)",
                     mismatches.len()
@@ -2017,8 +2020,9 @@ pub fn run_verify(args: BackupVerifyArgs) -> Result<()> {
                         })?;
                     let out = String::from_utf8_lossy(&check.stdout);
                     if !check.status.success() || !integrity_ok(&out) {
-                        return Err(VaultlineError::new(
+                        return Err(VaultlineError::categorized(
                             ErrorKind::Operational,
+                            vaultline_core::error::Category::VerificationFailed,
                             format!(
                                 "verification FAILED at L5 for database \"{}\": {}",
                                 db.name, out
