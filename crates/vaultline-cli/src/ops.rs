@@ -13,6 +13,7 @@ use chrono::Utc;
 
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
+use vaultline_core::health::{self, PolicyInput, Reason, Reconciliation, State as Health};
 use vaultline_core::model::DatabaseType;
 use vaultline_core::retention::plan_by_policy;
 use vaultline_core::state::State;
@@ -172,6 +173,112 @@ fn timer_env_check(units_installed: bool, env_file: &Path, names: &[String]) -> 
         CheckStatus::Ok,
         format!("{} defines {}", env_file.display(), names.join(", ")),
     )
+}
+
+/// The history file: readable, how damaged, and whether the next
+/// operation can write it.
+fn history_check(state_dir: &Path, found: &vaultline_core::history::HistoryRead) -> Check {
+    let check = |status, detail| Check {
+        name: "history".to_string(),
+        status,
+        detail,
+    };
+    if let Some(unreadable) = &found.unreadable {
+        return check(CheckStatus::Error, unreadable.clone());
+    }
+    // The directory is created on the first operation: probe the nearest
+    // existing one.
+    let dir = state_dir.join("history");
+    let probe = [dir.as_path(), state_dir].into_iter().find(|d| d.is_dir());
+    if let Some(probe) = probe
+        && let Err(e) = tempfile::NamedTempFile::new_in(probe)
+    {
+        return check(
+            CheckStatus::Error,
+            format!("{} is not writable: {e}", probe.display()),
+        );
+    }
+    let damaged = found.malformed + usize::from(found.torn_tail) + found.newer_schema;
+    if damaged > 0 {
+        return check(
+            CheckStatus::Warning,
+            format!(
+                "{damaged} line(s) skipped: {} malformed, torn tail {}, {} from a newer Vaultline (vaultline history lists them)",
+                found.malformed, found.torn_tail, found.newer_schema
+            ),
+        );
+    }
+    let ops = vaultline_core::history::operations(&found.events).len();
+    check(
+        CheckStatus::Ok,
+        if found.exists {
+            format!("{ops} operation(s) recorded")
+        } else {
+            "no operation recorded yet".to_string()
+        },
+    )
+}
+
+/// A clock behind the history makes schedules and health wrong (D-7).
+fn clock_check(
+    found: &vaultline_core::history::HistoryRead,
+    now: chrono::DateTime<Utc>,
+) -> Option<Check> {
+    let latest = found.events.iter().map(|e| e.at).max()?;
+    let behind = latest - now;
+    Some(if behind > chrono::Duration::minutes(5) {
+        Check {
+            name: "clock".to_string(),
+            status: CheckStatus::Error,
+            detail: format!(
+                "the clock reads {}, {} minute(s) before the latest history entry ({}); fix the clock — schedules and health depend on it",
+                now.to_rfc3339(),
+                behind.num_minutes(),
+                latest.to_rfc3339()
+            ),
+        }
+    } else {
+        Check {
+            name: "clock".to_string(),
+            status: CheckStatus::Ok,
+            detail: format!(
+                "not behind the latest history entry ({})",
+                latest.to_rfc3339()
+            ),
+        }
+    })
+}
+
+/// The systemd version from `systemctl --version`'s first line.
+fn systemd_version(first_line: &str) -> Option<u32> {
+    let mut words = first_line.split_whitespace();
+    (words.next()? == "systemd")
+        .then(|| words.next()?.parse().ok())
+        .flatten()
+}
+
+/// systemd ≥ 250 can decrypt credentials for a unit (D-6).
+fn systemd_check() -> Option<Check> {
+    let out = crate::process::Cmd::new("systemctl")
+        .arg("--version")
+        .timeout(Some(std::time::Duration::from_secs(10)))
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = systemd_version(text.lines().next().unwrap_or(""))?;
+    Some(Check {
+        name: "systemd".to_string(),
+        status: CheckStatus::Ok,
+        detail: if version >= 250 {
+            format!(
+                "systemd {version}: encrypted unit credentials (LoadCredentialEncrypted=) are available"
+            )
+        } else {
+            format!(
+                "systemd {version}: encrypted unit credentials need 250; timers read secrets from the env file"
+            )
+        },
+    })
 }
 
 pub fn run_doctor(args: DoctorArgs) -> Result<()> {
@@ -361,6 +468,46 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         }
     }
 
+    // History (D-2, D-7): readable, undamaged, and its directory writable;
+    // and the clock is not behind it.
+    if let Some(app) = &app {
+        let state_dir = state_dir()?;
+        let found = vaultline_core::history::read(&state_dir, &app.name);
+        checks.push(history_check(&state_dir, &found));
+        if let Some(check) = clock_check(&found, Utc::now()) {
+            checks.push(check);
+        }
+    }
+
+    // systemd (Linux): its version, and whether installed units still
+    // match this configuration.
+    if let (true, Some(app)) = (cfg!(target_os = "linux"), &app) {
+        if let Some(check) = systemd_check() {
+            checks.push(check);
+        }
+        match crate::timer::unit_drift(app, &args.config, Path::new("/etc/systemd/system")) {
+            Ok(None) => {}
+            Ok(Some(drift)) if drift.is_empty() => checks.push(Check {
+                name: "units".to_string(),
+                status: CheckStatus::Ok,
+                detail: "the installed units match the configuration".to_string(),
+            }),
+            Ok(Some(drift)) => checks.push(Check {
+                name: "units".to_string(),
+                status: CheckStatus::Warning,
+                detail: format!(
+                    "the installed units do not match the configuration ({}); run vaultline timer install",
+                    drift.join(", ")
+                ),
+            }),
+            Err(e) => checks.push(Check {
+                name: "units".to_string(),
+                status: CheckStatus::Warning,
+                detail: e.to_string(),
+            }),
+        }
+    }
+
     // Recorded snapshots whose engine copy is gone (pruned or lost) — a
     // cross-check that does not need the storage probe to be reachable.
     if let (Some(state), Some(app)) = (&state, &app) {
@@ -380,6 +527,13 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
                 status: CheckStatus::Ok,
                 detail: format!("{recorded} recorded; {pruned} pruned by applied runs"),
             });
+        }
+    }
+
+    // Details carry error text: never a secret in them (D-7 security).
+    if let Some(app) = &app {
+        for check in &mut checks {
+            check.detail = crate::history::redact(app, &check.detail);
         }
     }
 
@@ -436,11 +590,111 @@ pub struct StatusArgs {
     /// Machine-readable result on stdout (exit code unchanged).
     #[arg(long)]
     pub json: bool,
+
+    /// Do not list the repository: `recoverable` is then unknown.
+    #[arg(long)]
+    pub offline: bool,
+}
+
+/// Health reasons that concern the whole application, not one policy.
+fn app_reasons(
+    app: &vaultline_core::model::Application,
+    state_dir: &Path,
+    state: &State,
+    state_error: Option<&str>,
+    found: &vaultline_core::history::HistoryRead,
+) -> Vec<Reason> {
+    let mut reasons = Vec::new();
+    if let Some(message) = state_error {
+        reasons.push(Reason::new(
+            Health::Unknown,
+            "state-unreadable",
+            format!("the state file cannot be read: {message}"),
+        ));
+    }
+    if let Some(unreadable) = &found.unreadable {
+        reasons.push(Reason::new(
+            Health::Unknown,
+            "history-unreadable",
+            unreadable.clone(),
+        ));
+    }
+    let damaged = found.malformed + usize::from(found.torn_tail) + found.newer_schema;
+    if damaged > 0 {
+        reasons.push(Reason::new(
+            Health::Warn,
+            "history-damaged",
+            format!("{damaged} history line(s) were skipped (see vaultline history)"),
+        ));
+    }
+    if let Some(prune) = state
+        .applications
+        .get(&app.name)
+        .and_then(|s| s.operations.prunes.last())
+        .filter(|p| !p.reclaimed)
+    {
+        reasons.push(Reason::new(
+            Health::Warn,
+            "reclaim-pending",
+            format!(
+                "the prune applied at {} did not reclaim its space; the next backup prune --apply retries it",
+                prune.at
+            ),
+        ));
+    }
+    if let Some(holder) = vaultline_core::state::lock_holder(state_dir)
+        && let Some(pid) = holder.pid
+        && !crate::backup::holder_is_alive(pid, holder.started.as_deref())
+    {
+        reasons.push(Reason::new(
+                    Health::Warn,
+                    "stale-lock",
+                    format!(
+                        "a state lock left by process {pid}, which is no longer running, is held; the next run reclaims it"
+                    ),
+                ));
+    }
+    reasons
+}
+
+/// One read-only repository listing for `recoverable` (D-7).
+fn reconcile(app: &vaultline_core::model::Application, offline: bool) -> Reconciliation {
+    if offline {
+        return Reconciliation::Offline;
+    }
+    let listed = resolve_password(app).and_then(|password| {
+        let restic = Restic::locate()?;
+        let repo = repo_url(app)?;
+        let extra_envs = storage_envs(app)?;
+        let storage_opts = restic_storage_opts(app)?;
+        restic.list_snapshots_no_lock(&repo, &password, &extra_envs, &storage_opts)
+    });
+    match listed {
+        Ok(lines) => Reconciliation::Listed(
+            lines
+                .iter()
+                .filter_map(|line| {
+                    let id = line.get("id")?.as_str()?.to_string();
+                    let tagged = line
+                        .get("tags")
+                        .and_then(|t| t.as_array())
+                        .is_some_and(|tags| tags.iter().any(|t| t == "vaultline"));
+                    Some((id, tagged))
+                })
+                .collect(),
+        ),
+        Err(e) => Reconciliation::Failed(crate::history::redact(app, &e.to_string())),
+    }
 }
 
 pub fn run_status(args: StatusArgs) -> Result<()> {
     let app = config::load(&args.config)?;
-    let state = State::load(&state_dir()?.join("state.json"))?;
+    let state_dir = state_dir()?;
+    // An unreadable state is an UNKNOWN reason, never an abort (§12.9).
+    let (state, state_error) = match State::load(&state_dir.join("state.json")) {
+        Ok(state) => (state, None),
+        Err(e) => (State::new(), Some(e.to_string())),
+    };
     let now = Utc::now();
     let recorded = state
         .applications
@@ -482,6 +736,37 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
         .map(|s| s.integrity.highest_verified_level.to_number())
         .unwrap_or(0);
 
+    // Health (D-7): per policy, plus the application's own reasons.
+    let found = vaultline_core::history::read(&state_dir, &app.name);
+    let ops = vaultline_core::history::operations(&found.events);
+    let running = crate::history::running_op(&state_dir, &app.name);
+    let reconciliation = reconcile(&app, args.offline);
+    let general = app_reasons(&app, &state_dir, &state, state_error.as_deref(), &found);
+    let policies: Vec<_> = crate::backup::policy_views(&app, None)?
+        .iter()
+        .map(|view| {
+            health::policy_health(
+                &PolicyInput {
+                    policy: &view.policy,
+                    schedule: view.schedule.as_deref(),
+                    verify_schedule: view.verification.schedule.as_deref(),
+                    ops: &ops,
+                    snapshots: &live,
+                    running_op: running.as_deref(),
+                },
+                &reconciliation,
+                now,
+            )
+        })
+        .collect();
+    let overall = health::worst(
+        policies
+            .iter()
+            .map(|p| p.state)
+            .chain(general.iter().map(|r| r.state)),
+    );
+    crate::output::set_exit_code(overall.exit_code());
+
     if args.json {
         crate::output::json(serde_json::json!({
                 "application": app.name,
@@ -511,8 +796,54 @@ pub fn run_status(args: StatusArgs) -> Result<()> {
                     "prune_runs": operations.prunes.len(),
                     "last_prune_at": operations.last_prune_at,
                 },
+                "health": {
+                    "state": overall,
+                    "offline": args.offline,
+                    "reasons": general,
+                    "policies": policies,
+                },
         }));
         return Ok(());
+    }
+
+    println!("health: {}", overall.as_str());
+    for reason in general
+        .iter()
+        .chain(policies.iter().flat_map(|p| &p.reasons))
+    {
+        println!(
+            "  {}: {} ({})",
+            reason.state.as_str(),
+            reason.message,
+            reason.code
+        );
+    }
+    for p in &policies {
+        let at = |s: &Option<health::OpSummary>| {
+            s.as_ref().map_or_else(
+                || "never".to_string(),
+                |s| match s.level {
+                    Some(level) => format!(
+                        "{} (L{level}: {})",
+                        s.at.to_rfc3339(),
+                        s.level_meaning.unwrap_or("?")
+                    ),
+                    None => format!("{} ({})", s.at.to_rfc3339(), s.outcome),
+                },
+            )
+        };
+        println!("policy {}: {}", p.policy, p.state.as_str());
+        println!("  last backed up: {}", at(&p.last_successful_backup));
+        println!("  last verified: {}", at(&p.last_verified));
+        println!("  last repository check: {}", at(&p.last_check));
+        println!(
+            "  recoverable: {} — {}",
+            serde_json::to_value(p.recoverable)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            p.recoverable_reason
+        );
     }
 
     println!("application: {}", app.name);
@@ -610,6 +941,67 @@ mod tests {
             dump_tool_for(DatabaseType::Sqlite),
             ("VAULTLINE_SQLITE3", "sqlite3")
         );
+    }
+
+    #[test]
+    fn systemd_versions_parse() {
+        assert_eq!(systemd_version("systemd 255 (255.4-1ubuntu8)"), Some(255));
+        assert_eq!(systemd_version("systemd 249"), Some(249));
+        assert_eq!(systemd_version("something 255"), None);
+        assert_eq!(systemd_version(""), None);
+    }
+
+    fn read_history(dir: &Path, lines: &str) -> vaultline_core::history::HistoryRead {
+        std::fs::create_dir_all(dir.join("history")).expect("dir");
+        std::fs::write(dir.join("history").join("shop.jsonl"), lines).expect("write");
+        vaultline_core::history::read(dir, "shop")
+    }
+
+    const LINE: &str = r#"{"schema":"vaultline.history/1","seq":1,"event":"started","op":"o1","kind":"backup","app":"shop","at":"2030-01-01T00:00:00.000Z"}"#;
+
+    #[test]
+    fn doctor_reports_history_damage_and_a_clock_behind_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = vaultline_core::history::read(dir.path(), "shop");
+        let ok = history_check(dir.path(), &empty);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(
+            clock_check(&empty, Utc::now()).is_none(),
+            "no history, no clock check"
+        );
+
+        let found = read_history(dir.path(), &format!("{LINE}\nnot json\n"));
+        let damaged = history_check(dir.path(), &found);
+        assert_eq!(damaged.status, CheckStatus::Warning, "{}", damaged.detail);
+        assert!(damaged.detail.contains("1 malformed"), "{}", damaged.detail);
+
+        // The entry is in 2030: today's clock is behind it.
+        let behind = clock_check(&found, Utc::now()).expect("check");
+        assert_eq!(behind.status, CheckStatus::Error, "{}", behind.detail);
+        let later = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:01:00Z")
+            .expect("ts")
+            .to_utc();
+        assert_eq!(
+            clock_check(&found, later).expect("check").status,
+            CheckStatus::Ok
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_an_unwritable_history_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let found = read_history(dir.path(), &format!("{LINE}\n"));
+        let history = dir.path().join("history");
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        // root writes anyway: the check is meaningful only for a user.
+        if tempfile::NamedTempFile::new_in(&history).is_err() {
+            let check = history_check(dir.path(), &found);
+            assert_eq!(check.status, CheckStatus::Error, "{}", check.detail);
+            assert!(check.detail.contains("not writable"), "{}", check.detail);
+        }
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     }
 
     #[test]

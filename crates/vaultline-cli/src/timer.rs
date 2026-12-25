@@ -245,6 +245,35 @@ fn all_units(
     Ok(units)
 }
 
+/// Whether the units installed in `dir` still match what `timer install`
+/// would write now (D-7): `None` when none of them is installed, else
+/// each unit that differs or is missing.
+pub(crate) fn unit_drift(
+    app: &vaultline_core::model::Application,
+    config: &Path,
+    dir: &Path,
+) -> Result<Option<Vec<String>>> {
+    let binary = escape_unit(&current_binary()?);
+    let config_path = escape_unit(&absolute_config(config)?);
+    let mut installed = false;
+    let mut drift = Vec::new();
+    for (service, timer, name) in all_units(app, &binary, &config_path)? {
+        for (suffix, wanted) in [("service", service), ("timer", timer)] {
+            let unit = format!("{name}.{suffix}");
+            match std::fs::read_to_string(dir.join(&unit)) {
+                Ok(have) => {
+                    installed = true;
+                    if have != wanted {
+                        drift.push(format!("{unit} differs"));
+                    }
+                }
+                Err(_) => drift.push(format!("{unit} is missing")),
+            }
+        }
+    }
+    Ok(installed.then_some(drift))
+}
+
 fn build_policy_units(
     app: &vaultline_core::model::Application,
     binary: &str,
@@ -509,6 +538,40 @@ mod tests {
                 path_map: Vec::new(),
             },
         }
+    }
+
+    /// doctor's unit check (D-7): nothing installed, a match, then drift.
+    #[test]
+    fn installed_units_are_compared_with_the_configuration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("vaultline.yml");
+        let app = app_with(Some("30 2 * * *"), Some("0 4 * * 0"));
+        assert_eq!(unit_drift(&app, &config, dir.path()).expect("drift"), None);
+
+        let binary = escape_unit(&current_binary().expect("binary"));
+        let config_path = escape_unit(&absolute_config(&config).expect("config"));
+        for (service, timer, name) in all_units(&app, &binary, &config_path).expect("units") {
+            std::fs::write(dir.path().join(format!("{name}.service")), service).expect("write");
+            std::fs::write(dir.path().join(format!("{name}.timer")), timer).expect("write");
+        }
+        assert_eq!(
+            unit_drift(&app, &config, dir.path()).expect("drift"),
+            Some(vec![])
+        );
+
+        // The schedule changed since install; the verify timer was removed.
+        let changed = app_with(Some("45 2 * * *"), Some("0 4 * * 0"));
+        std::fs::remove_file(dir.path().join("vaultline-thornwa-verify.timer")).expect("rm");
+        let drift = unit_drift(&changed, &config, dir.path())
+            .expect("drift")
+            .expect("installed");
+        assert_eq!(
+            drift,
+            [
+                "vaultline-thornwa.timer differs",
+                "vaultline-thornwa-verify.timer is missing"
+            ]
+        );
     }
 
     #[test]

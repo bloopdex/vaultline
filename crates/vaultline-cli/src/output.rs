@@ -23,6 +23,18 @@ pub fn take() -> Option<Value> {
     DOC.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
+static SUCCESS_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The exit code of a command that succeeded: 0, or `status`'s health
+/// (10–12, DECISIONS §4).
+pub fn set_exit_code(code: i32) {
+    SUCCESS_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn success_code() -> i32 {
+    SUCCESS_CODE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The outcome name for an exit code.
 pub fn outcome_for(exit_code: i32) -> &'static str {
     match exit_code {
@@ -41,14 +53,15 @@ pub fn document(command: &str, data: Option<Value>, error: Option<&VaultlineErro
         Some(other) => Map::from_iter([("data".to_string(), other)]),
         None => Map::new(),
     };
-    let exit_code = error.map_or(0, VaultlineError::exit_code);
+    let exit_code = error.map_or_else(success_code, VaultlineError::exit_code);
     doc.insert(
         "schema".into(),
         Value::String(format!("vaultline.{command}/1")),
     );
     doc.insert(
         "outcome".into(),
-        Value::String(outcome_for(exit_code).into()),
+        // A command that ran is a success; status's health is its code.
+        Value::String(error.map_or("success", |_| outcome_for(exit_code)).into()),
     );
     doc.insert("exit_code".into(), Value::from(exit_code));
     if let Some(err) = error {

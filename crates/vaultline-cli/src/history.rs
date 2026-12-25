@@ -157,7 +157,7 @@ fn status_of(record: &OpRecord, running_op: Option<&str>) -> String {
 }
 
 /// The op the live holder of the state lock is recording, if any.
-fn running_op(state_dir: &Path, app: &str) -> Option<String> {
+pub(crate) fn running_op(state_dir: &Path, app: &str) -> Option<String> {
     let holder = vaultline_core::state::lock_holder(state_dir)?;
     let alive = holder
         .pid
