@@ -30,6 +30,12 @@ without the state file is in [disaster-recovery.md](disaster-recovery.md).
    - an overwrite writes a temporary file beside the destination and
      renames it over the destination, so a link standing there is
      replaced, never written through;
+   - each new file and directory gets the owner and mode the snapshot
+     recorded, as restic does. Without root, the owner stays the
+     restoring user's (EPERM is ignored), and so does the group unless
+     the user belongs to it. A directory's mode is set after its entries
+     are written, so a read-only directory still receives them. A
+     directory that already exists keeps its owner and mode;
    - setuid, setgid and sticky bits are dropped;
    - symlinks are recreated as symlinks, never followed.
 
@@ -146,6 +152,7 @@ not the L4 comparison against the live files.
 | A snapshot symlink cannot escape the target | `malicious_symlink_does_not_escape` (hardening), `promotion_never_writes_through_a_dangling_symlink`, `a_symlink_in_the_destination_tree_is_never_written_through` (unix) |
 | Promotion never overwrites by default | `from_engine_never_overwrites_existing_files`, `restore_refuses_to_overwrite_existing_files`, `a_conflict_refuses_the_procedure_restore_before_any_promotion` |
 | setuid, setgid and sticky bits are masked | `promotion_drops_setuid_setgid_and_sticky_bits` (unix) |
+| Owners and directory modes are kept, by both restore paths | `restores_keep_the_recorded_owner_and_directory_modes` (unix) |
 | A symlinked source root is refused | `promotion_refuses_a_symlinked_source_root`, `a_symlinked_or_missing_root_is_refused` |
 | `..` and absolute `--include` paths are refused | `include_paths_are_validated`, `include_paths_stay_inside_the_source` |
 | The destination may not be `/`, the state directory or the repository | `the_destination_may_not_be_root_state_repository_or_a_source` |

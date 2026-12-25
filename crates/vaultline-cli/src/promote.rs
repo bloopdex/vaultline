@@ -396,6 +396,9 @@ pub fn execute(
     forbidden: &[(PathBuf, &str)],
 ) -> Result<u64> {
     let mut written = 0u64;
+    // Directories this run creates get their recorded owner and mode last,
+    // deepest first, so a read-only one still receives its entries.
+    let mut created_dirs = Vec::new();
     for change in changes.iter().filter(|c| c.step == step && !c.exact) {
         if matches!(change.action, Action::Skip) {
             continue;
@@ -422,9 +425,21 @@ pub fn execute(
             .split('/')
             .fold(staged_root.to_path_buf(), |d, p| d.join(p));
         write_one(change, &staged)?;
-        if change.kind != Kind::Dir {
+        if change.kind == Kind::Dir {
+            created_dirs.push((staged, &change.dest));
+        } else {
             written += 1;
         }
+    }
+    for (staged, dest) in created_dirs.iter().rev() {
+        let recorded = std::fs::symlink_metadata(staged).map_err(|e| {
+            VaultlineError::with_source(
+                ErrorKind::Io,
+                format!("the staged copy {} is missing", staged.display()),
+                e,
+            )
+        })?;
+        crate::restore::restore_dir_metadata(&recorded, dest)?;
     }
     Ok(written)
 }
