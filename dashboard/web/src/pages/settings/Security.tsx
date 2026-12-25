@@ -88,7 +88,7 @@ function Form({ initial }: { initial: Settings }) {
           />
           <Switch
             label="Administrators may overwrite existing files"
-            description="Off: restores never replace a file that already exists in the staging target."
+            description="Off: restores never replace a file that already exists at its destination."
             checked={s.admin_can_overwrite}
             onCheckedChange={(v) => setS({ ...s, admin_can_overwrite: v })}
           />

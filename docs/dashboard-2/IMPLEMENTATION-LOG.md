@@ -3,6 +3,72 @@
 Newest first. Results are what ran, where it ran; a skipped test is
 reported as skipped.
 
+### 2026-12-25 — Release and first production deployment
+
+- **Released** `v3.1.0` and `dashboard-v2.0.0` from merge `1c41c79`
+  ([3.1.0](../release/3.1.0.md), [dashboard 2.0.0](../release/dashboard-2.0.0.md),
+  publication records there). The CLI release picked up three dashboard
+  files through a `vaultline*` glob; they were removed and `release.yml`
+  now ships only the CLI (PR #28).
+- **Deployed** on the reference single-host installation, in stages:
+  1. the CLI upgraded to 3.1.0 (checksum verified, the previous binary
+     kept), `serve` restarted, `validate` and `doctor` clean;
+  2. Dashboard 2.0 put in place of Dashboard 1 *behind the existing
+     client-certificate route*, so nothing was reachable without a
+     certificate while it was tested. Forwarded headers are believed
+     only from the proxy's own address, not the proxy network: another
+     container on that network gets 403 `https-required`;
+  3. the acceptance run below, through the certificate route, with a
+     one-day test certificate and random-password test accounts;
+  4. the certificate requirement removed from this router only, then
+     the outside checks over the internet;
+  5. the owner's administrator created on the host (`admin create`,
+     password never in a URL, a log or a transcript); the test
+     accounts disabled; the test key and passwords shredded.
+- **Acceptance through the certificate route** (Python `http.client`
+  on the host, through the proxy): 65 checks in two parts, 61 passed,
+  plus two scans of the container log. Passed:
+  TLS refused without a client certificate; a per-page CSP nonce and no
+  `unsafe-inline`; HSTS, `nosniff`, `no-store`; 401 without a session;
+  the same 401 and message for a wrong password and an unknown user;
+  cross-site `Origin` refused at login and on state changes; the cookie's
+  `__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`; CSRF 403; forced
+  password change for accounts created with a temporary password; the
+  viewer's permission set exactly `view` + `restore.preview` and six
+  viewer refusals; operator configuration read and restore refused
+  without re-authentication; an administrator's overwrite refused while
+  `admin_can_overwrite` is off; a restore preview by the viewer (1205
+  files, 0 conflicts, nothing written); `args` hidden from non-admins;
+  a client-supplied `X-Forwarded-For` not believed; TOTP enrolment, the
+  enrolment code and a used code refused (replay), a wrong code refused,
+  the next code accepted, a recovery code accepted once; logout ending
+  the session; the settings at their defaults; no token or password in
+  any response, in the audit trail, or in the container log.
+  Four checks failed **in the test, not the server**, for three
+  reasons, and were re-checked: a locked account answers with the generic 401 (by design,
+  audited `login.locked`), not 429; the run's own 20+ sign-ins from one
+  address tripped the per-address limit (429, which is that limit
+  working), so the TOTP part re-ran after the window; the recovery-code
+  "leak" was the enrolment response that shows the codes once.
+- **Outside, over the internet, no client certificate**: 19 checks
+  passed (verified HTTPS, headers, every privileged route refused
+  without a session, generic login failure, a viewer's sign-in, cookie
+  flags, a refused backup, logout). The audit recorded the client's
+  public address, not the proxy's. HTTP answers 301 to HTTPS; no HTTP
+  login exists.
+- **Not run in production**: a real restore (it would write into the
+  restore zone the weekly restore test uses; covered by the browser
+  test in CI, which checks the restored file on disk), a backup and a
+  verify (they write to the repository; covered in CI and by the
+  scheduled jobs).
+- **Found**: the "Administrators may overwrite existing files" switch
+  said overwrites concern "the staging target"; they concern the
+  destinations of the restore procedure. Fixed on master, with a test;
+  it ships with the next dashboard release. The web tests' viewer
+  fixture lacked `restore.preview`, which the server grants every role;
+  the fixture now matches the server and the viewer tests check the
+  real behaviour (preview yes, real restore no).
+
 ### 2026-12-25 — Phases B–F: server, web app, packaging, tests
 
 - **Phase A** (assessment): [ASSESSMENT.md](ASSESSMENT.md). Decisions:

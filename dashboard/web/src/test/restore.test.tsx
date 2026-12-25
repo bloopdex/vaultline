@@ -7,7 +7,7 @@ import { baseRoutes, err, makeSession, renderApp, system } from "./utils";
 
 const preview = opsDone.operations[0]!;
 
-function restoreRoutes(role: "admin" | "operator" = "admin") {
+function restoreRoutes(role: "admin" | "operator" | "viewer" = "admin") {
   const routes = baseRoutes(makeSession(role));
   let posts = 0;
   routes["POST /api/apps/shop/operations"] = ({ body }) => {
@@ -29,6 +29,16 @@ async function toPreview(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("restore", () => {
+  it("a viewer previews but cannot go on to a real restore", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderApp("/restore", restoreRoutes("viewer"));
+    await toPreview(user);
+    expect(await screen.findByText(/Your role can preview restores but not run them/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue to confirmation" })).not.toBeInTheDocument();
+    const kinds = calls.filter((c) => c.method === "POST" && c.path === "/api/apps/shop/operations").map((c) => (c.body as { kind: string }).kind);
+    expect(kinds).toEqual(["restore-preview"]);
+  });
+
   it("previews, asks for the app name and identity, then restores", async () => {
     const user = userEvent.setup();
     const { calls } = renderApp("/restore", restoreRoutes());

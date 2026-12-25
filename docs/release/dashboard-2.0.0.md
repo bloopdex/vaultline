@@ -105,6 +105,14 @@ needs a core Vaultline change, **4** not safe or not feasible now.
 - Image: built, scanned with Trivy, and smoke-tested under Docker and
   Podman in CI.
 
+## Known issues
+
+- The Security setting "Administrators may overwrite existing files"
+  says overwrites concern "the staging target". They concern the
+  destinations of the application's `restore:` procedure; the staging
+  directory only holds restic's copy. Corrected on master; ships with
+  the next dashboard release.
+
 ## Upgrading from Dashboard 1
 
 See [dashboard.md, Moving from Dashboard 1](../dashboard.md#moving-from-dashboard-1-the-token-page).

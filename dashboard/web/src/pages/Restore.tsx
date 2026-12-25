@@ -554,7 +554,7 @@ export function RestorePage() {
     <>
       <PageHeader title="Restore" />
       <EmptyState icon={Lock} title="Your role cannot restore">
-        Restores and restore previews need the operator or administrator role.
+        This session has no restore permission. Ask an administrator.
       </EmptyState>
     </>
   );

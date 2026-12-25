@@ -5,16 +5,22 @@ import { baseRoutes, makeSession, renderApp } from "./utils";
 const mainNav = () => within(screen.getAllByRole("navigation", { name: "Main" })[0]!);
 
 describe("the interface follows session.permissions", () => {
-  it("a viewer has no backup, verify or restore actions", async () => {
+  it("a viewer has no backup action, and reaches restore for previews", async () => {
     renderApp("/backups", baseRoutes(makeSession("viewer")));
     expect(await screen.findByRole("heading", { level: 1, name: /Backups/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Start backup/ })).not.toBeInTheDocument();
-    expect(mainNav().queryByRole("link", { name: "Restore" })).not.toBeInTheDocument();
+    expect(mainNav().getByRole("link", { name: "Restore" })).toBeInTheDocument();
   });
 
-  it("a viewer opening /restore is told the role cannot restore", async () => {
-    renderApp("/restore", baseRoutes(makeSession("viewer")));
+  it("a session without restore.preview is told it cannot restore", async () => {
+    renderApp("/restore", baseRoutes({ ...makeSession("viewer"), permissions: ["view"] }));
     expect(await screen.findByText("Your role cannot restore")).toBeInTheDocument();
+  });
+
+  it("an administrator is told overwrites concern the destinations, not the staging directory", async () => {
+    renderApp("/settings/security", baseRoutes(makeSession("admin")));
+    expect(await screen.findByText(/never replace a file that already exists at its destination/)).toBeInTheDocument();
+    expect(screen.queryByText(/staging target/)).not.toBeInTheDocument();
   });
 
   it("a viewer has no verify button on the application page", async () => {

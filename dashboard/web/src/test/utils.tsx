@@ -17,7 +17,8 @@ import operations from "./fixtures/operations.json";
 const VIEW: Permission[] = ["view", "config.read"];
 const OPERATOR: Permission[] = [...VIEW, "restore.preview", "backup.run", "verify.run", "operation.cancel", "restore.run"];
 const ADMIN: Permission[] = [...OPERATOR, "restore.overwrite", "users.manage", "settings.manage", "audit.read"];
-export const PERMISSIONS: Record<Role, Permission[]> = { viewer: ["view"], operator: OPERATOR, admin: ADMIN };
+// The server's sets (crates/vaultline-dashboard/src/api.rs, `permissions`): every role may preview a restore.
+export const PERMISSIONS: Record<Role, Permission[]> = { viewer: ["view", "restore.preview"], operator: OPERATOR, admin: ADMIN };
 
 export function makeSession(role: Role, user: Partial<Session["user"]> = {}): Session {
   return {
