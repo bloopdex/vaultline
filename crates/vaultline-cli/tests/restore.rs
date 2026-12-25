@@ -2276,3 +2276,113 @@ fn the_destination_may_not_be_root_state_repository_or_a_source() {
     assert!(!fixture.state_dir().join("sub").exists());
     assert!(!fixture.uploads.join("x").exists());
 }
+
+/// The ids a test can give a file: as root any, otherwise one of this
+/// user's own groups other than the primary one (a non-root user may
+/// chown a file to its supplementary groups).
+#[cfg(unix)]
+fn assignable_owner() -> Option<(Option<u32>, u32)> {
+    let id = |flag: &str| {
+        let out = Command::new("id").arg(flag).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    if id("-u")? == "0" {
+        return Some((Some(4242), 4243));
+    }
+    let primary: u32 = id("-g")?.parse().ok()?;
+    let other = id("-G")?
+        .split_whitespace()
+        .filter_map(|g| g.parse::<u32>().ok())
+        .find(|g| *g != primary)?;
+    Some((None, other))
+}
+
+/// Both restore paths give restored entries the owner and mode the
+/// snapshot recorded, as restic itself does. Found on a production
+/// migration: the staged copy recreated every directory as root with the
+/// umask (0700 under umask 077) and every file as root, so a restored
+/// MySQL init directory was unreadable to the mysql user and a restored
+/// secret was unreadable to the app's user.
+#[cfg(unix)]
+#[test]
+fn restores_keep_the_recorded_owner_and_directory_modes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let Some((uid, gid)) = assignable_owner() else {
+        skip("this user has no second group to give a file");
+        return;
+    };
+    let fixture = Fixture::new();
+    let nested = fixture.uploads.join("nested");
+    let data = nested.join("data.txt");
+    let read_only = fixture.uploads.join("read-only");
+    std::fs::create_dir(&read_only).expect("dir");
+    std::fs::write(read_only.join("inside.txt"), "inside").expect("file");
+    std::os::unix::fs::chown(&data, uid, Some(gid)).expect("chown");
+    std::os::unix::fs::chown(&nested, uid, Some(gid)).expect("chown");
+    std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o750)).expect("chmod");
+    std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    fixture.backup();
+
+    let expect = |root: &Path| {
+        let nested = find_dir(root, "nested").expect("nested restored");
+        let meta = std::fs::metadata(&nested).expect("nested");
+        assert_eq!(meta.mode() & 0o7777, 0o750, "{} mode", nested.display());
+        assert_eq!(meta.gid(), gid, "{} group", nested.display());
+        let file = std::fs::metadata(nested.join("data.txt")).expect("data");
+        assert_eq!(file.gid(), gid, "data.txt group");
+        if let Some(uid) = uid {
+            assert_eq!((meta.uid(), file.uid()), (uid, uid), "owners");
+        }
+        let ro = find_dir(root, "read-only").expect("read-only restored");
+        let mode = std::fs::metadata(&ro).expect("ro").mode() & 0o7777;
+        assert_eq!(mode, 0o555, "{} mode", ro.display());
+        assert_eq!(std::fs::read_to_string(ro.join("inside.txt")).expect("inside"), "inside");
+        // Let the temporary directory be removed.
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+
+    let raw = fixture._dir.path().join("raw-recovery");
+    vaultline()
+        .args(["restore", "latest", "--from-engine", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(&raw)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+    expect(&raw);
+
+    vaultline()
+        .args(["restore", "latest", "--config"])
+        .arg(&fixture.config)
+        .arg("--target")
+        .arg(&fixture.restore_target)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success();
+    expect(&fixture.restore_target.join("uploads"));
+    std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// A recursive directory search, like `find_any` for files.
+#[cfg(unix)]
+fn find_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() && !path.is_symlink() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(name) {
+                return Some(path);
+            }
+            if let Some(found) = find_dir(&path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
