@@ -110,3 +110,20 @@ needs a core Vaultline change, **4** not safe or not feasible now.
 See [dashboard.md, Moving from Dashboard 1](../dashboard.md#moving-from-dashboard-1-the-token-page).
 Keep the old deployment and its access control until the new one has
 passed its checks behind that same access control.
+
+## Publication record
+
+- **Tag** `dashboard-v2.0.0` (annotated, tag object `693260e`) on merge
+  `1c41c79`. Published 2026-12-25 16:46Z, not marked latest; the latest
+  release stays Vaultline's.
+- **Release** run 51816522383, green on its first attempt (the first GHCR
+  push of the 2.0 tags was accepted). **Tag CI** run 51816522234, all green
+  (same results as `v3.1.0`'s).
+- **Image** `ghcr.io/bloopdex/vaultline-dashboard@sha256:9d2ef8b97c1c0eafb39ef243a4404002273f71a77e49febf50c01dbd14035a3a`.
+  - Tags `2.0.0`, `2.0` and `latest` all resolve to that digest; `3.0.1`
+    (Dashboard 1) is unchanged.
+  - `gh attestation verify` OK: signer
+    `dashboard-release.yml@refs/tags/dashboard-v2.0.0`, source `1c41c79`.
+- **Tarball** `vaultline-dashboard-2.0.0-x86_64-unknown-linux-musl.tar.gz`,
+  sha256 `747eccdf1419c186a7c96d0a7ee74b54359d86d84765dc198c46d92256ffadf3`,
+  verified against the release's `SHA256SUMS`.

@@ -53,8 +53,9 @@ jobs:
       - name: musl toolchain (linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # The CLI only: the dashboard is released from dashboard-v* tags.
       - name: Build (release)
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked -p vaultline-cli --target ${{ matrix.target }}
       - name: Smoke (version + template round trip)
         shell: bash
         run: |
@@ -66,7 +67,12 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
-          path: target/${{ matrix.target }}/release/vaultline*
+          # Exactly the CLI binary: a vaultline* glob also caught
+          # vaultline-dashboard and its .d file in v3.1.0.
+          path: |
+            target/${{ matrix.target }}/release/vaultline
+            target/${{ matrix.target }}/release/vaultline.exe
+          if-no-files-found: error
 
   release:
     name: assemble & publish
@@ -87,6 +93,9 @@ jobs:
           # the installers' asset shape (version without the v).
           mv vaultline "vaultline-${GITHUB_REF_NAME#v}-x86_64-unknown-linux-musl"
           mv vaultline.exe "vaultline-${GITHUB_REF_NAME#v}-x86_64-pc-windows-msvc.exe"
+          # Only the two release binaries; anything else is a build mistake.
+          ls
+          test "$(ls vaultline-* | wc -l)" = 2
           sha256sum vaultline-* > SHA256SUMS
           cat SHA256SUMS
       - name: Publish the release
