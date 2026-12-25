@@ -175,6 +175,20 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
 - Snapshot ids are fixed before capture (`<app>-<unix time>-<8 hex>`),
   because the manifest carries them. Ids stay opaque.
 
+### Security
+
+Found by the 3.0 security review; none was critical or high.
+
+- On unix a new state directory is created 0700 and `state.json` is
+  written 0600 (2.x used the umask). An existing directory keeps its
+  mode; `doctor` warns when it is open to group or others.
+- A failure's JSON `message` is redacted of every secret value read in
+  the run.
+- `serve`: a request must arrive within 15 seconds in all (a slow
+  trickle no longer holds a connection open); the token file must be a
+  regular file owned by the user; `GET …/config` redacts credentials
+  inline in URLs and reports such a file not writable.
+
 ## 2.0.3 — 2026-12-24
 
 A narrowly scoped maintenance release on the 2.0.x line: one diagnosis

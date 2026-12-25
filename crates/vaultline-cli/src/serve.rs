@@ -33,6 +33,8 @@ use crate::process::{self, Cmd};
 pub const API_MAJOR: u32 = 1;
 const MAX_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The whole request (head and body) must arrive within this.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(15);
 /// A read (status, history, snapshots, retention) that takes longer fails.
 const READ_LIMIT: Duration = Duration::from_secs(300);
 /// Finished operations kept in memory; history keeps them all.
@@ -267,8 +269,20 @@ fn load_token(path: &Path) -> Result<(String, bool)> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let meta = std::fs::metadata(path)
+                let meta = std::fs::symlink_metadata(path)
                     .map_err(io(format!("cannot stat {}", path.display())))?;
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                let me = unsafe { libc::geteuid() };
+                if !meta.file_type().is_file() || meta.uid() != me {
+                    return Err(VaultlineError::categorized(
+                        ErrorKind::Config,
+                        Category::Credentials,
+                        format!(
+                            "{} must be a regular file owned by the user running vaultline (uid {me}); delete it to make a new token",
+                            path.display()
+                        ),
+                    ));
+                }
                 if meta.mode() & 0o077 != 0 {
                     return Err(VaultlineError::categorized(
                         ErrorKind::Config,
@@ -295,7 +309,7 @@ fn load_token(path: &Path) -> Result<(String, bool)> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)
+                vaultline_core::state::create_owner_only_dir(dir)
                     .map_err(io(format!("cannot create {}", dir.display())))?;
             }
             let token: String = random_bytes()?.iter().map(|b| format!("{b:02x}")).collect();
@@ -479,6 +493,17 @@ fn read_request(stream: &mut TcpStream) -> std::result::Result<(Head, Vec<u8>), 
         }
         _ => Refusal::new(400, "the connection failed while reading"),
     };
+    // Each read waits at most what is left of the request's deadline, so
+    // a client that trickles bytes cannot hold a connection slot.
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let read = |stream: &mut TcpStream, chunk: &mut [u8]| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Refusal::new(408, "the request did not arrive in time"));
+        }
+        let _ = stream.set_read_timeout(Some(left.min(IO_TIMEOUT)));
+        stream.read(chunk).map_err(failed)
+    };
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -488,7 +513,7 @@ fn read_request(stream: &mut TcpStream) -> std::result::Result<(Head, Vec<u8>), 
         if buf.len() > http::HEAD_LIMIT {
             return Err(Refusal::new(431, "the request head is over 16 KiB"));
         }
-        let n = stream.read(&mut chunk).map_err(failed)?;
+        let n = read(stream, &mut chunk)?;
         if n == 0 {
             return Err(Refusal::new(
                 400,
@@ -500,7 +525,7 @@ fn read_request(stream: &mut TcpStream) -> std::result::Result<(Head, Vec<u8>), 
     let head = http::parse_head(&buf[..end])?;
     let mut body = buf[end..].to_vec();
     while body.len() < head.content_length {
-        let n = stream.read(&mut chunk).map_err(failed)?;
+        let n = read(stream, &mut chunk)?;
         if n == 0 {
             return Err(Refusal::new(
                 400,
@@ -816,13 +841,23 @@ impl Server {
                 self.read(&["backup".into(), "prune".into(), config, "--json".into()])
             }
             ("GET", ["config"]) => match read_config_file(&app.config) {
-                Ok(text) => Response::ok(json!({
-                    "app": app.name,
-                    "path": app.config.display().to_string(),
-                    "validation": validation(&text),
-                    "text": text,
-                    "writable": self.allow_config_write,
-                })),
+                Ok(text) => {
+                    // Credentials written inline in a URL never leave. Such
+                    // a file cannot be edited here: its exact text is not
+                    // shown, so no `base` can match it.
+                    let shown = crate::backup::redact_url_credentials(&text);
+                    let report = validation(&text).to_string();
+                    let report: Value =
+                        serde_json::from_str(&crate::backup::redact_url_credentials(&report))
+                            .unwrap_or(Value::Null);
+                    Response::ok(json!({
+                        "app": app.name,
+                        "path": app.config.display().to_string(),
+                        "validation": report,
+                        "writable": self.allow_config_write && shown == text,
+                        "text": shown,
+                    }))
+                }
                 Err(e) => Response::error(500, e.to_string()),
             },
             ("POST", ["config", "validate"]) => {
@@ -1156,6 +1191,16 @@ mod tests {
         }
         std::fs::write(&path, "short\n").expect("write");
         assert!(load_token(&path).is_err());
+        #[cfg(unix)]
+        {
+            // A link someone else planted is refused, even to a good token.
+            let elsewhere = dir.path().join("planted");
+            std::fs::write(&elsewhere, format!("{}\n", "a".repeat(64))).expect("write");
+            std::fs::remove_file(&path).expect("rm");
+            std::os::unix::fs::symlink(&elsewhere, &path).expect("symlink");
+            let err = load_token(&path).expect_err("a symlink is refused");
+            assert!(err.to_string().contains("regular file"), "{err}");
+        }
         let (a, b) = (
             random_bytes().expect("random"),
             random_bytes().expect("random"),

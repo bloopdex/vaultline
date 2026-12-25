@@ -146,6 +146,13 @@ Snapshots made by 3.0 after the upgrade are not in that state. 2.x can
 still restore them with `restore --from-engine`. The `history/`
 directory is unknown to 2.x and can stay or be deleted.
 
+CI runs this whole path with the released 2.0.3 binary and real
+restic (`tests/upgrade.rs`): 2.0.3 backs up; 3.0 reads that state,
+restores the 2.0.3 snapshot, migrates the configuration and backs up;
+2.0.3 refuses the 3.0 files; after the three steps above, 2.0.3 lists
+its own snapshot, backs up again, and restores the 3.0 snapshot with
+`--from-engine`.
+
 Snapshots written by 3.0 are ordinary restic snapshots: 2.x can restore
 them with `restore --from-engine`. They also hold the
 `.vaultline/manifest.json` staging directory, which a `--from-engine`

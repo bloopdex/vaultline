@@ -19,8 +19,9 @@ sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0
 vaultline version
 ```
 
-Requirements on the VPS: a `restic` binary (any reasonably recent
-version; `apt install restic` on Debian/Ubuntu), and the dump tools for
+Requirements on the VPS: a `restic` binary, 0.17.1 or
+newer (Ubuntu 24.04's package is older: install upstream restic, see
+[restic-compatibility.md](restic-compatibility.md)), and the dump tools for
 any databases your definition declares (`pg_dump`/`psql`, `mysqldump`
 per `docs/cli.md`'s tool table).
 

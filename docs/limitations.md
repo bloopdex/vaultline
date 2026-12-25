@@ -334,6 +334,7 @@ Other limits of the plan:
 - **What happens instead**: a token written inline in `remote:`
   (`https://user:token@host/…`) is stored, restic-encrypted, in every
   snapshot, and is visible in process listings while git runs. Error
-  messages redact it (since 2.0.2).
+  messages redact it (since 2.0.2), and so does the local API's
+  `GET …/config`, which then refuses to write that file (3.0).
 - **How to avoid it**: keep tokens out of the URL; use a git credential
   helper or an SSH deploy key.

@@ -59,7 +59,8 @@ stdout**, also when it fails. Logs and diagnostics go to stderr only.
 
 Command names in `schema`: `validate`, `version`, `backup-run`,
 `backup-list`, `backup-verify`, `backup-inspect`, `backup-prune`,
-`restore`, `schedule-run`, `doctor`, `status`.
+`restore`, `schedule-run`, `doctor`, `status`, `state-rebuild`,
+`config-migrate`, `history` (`config validate` uses `validate`).
 
 **Changed from 2.x:**
 - The contract fields are new.

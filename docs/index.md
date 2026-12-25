@@ -2,6 +2,16 @@
 
 The documentation tree, organized by concern.
 
+## Getting started
+
+- [install.md](install.md) — release files and installers, checksums,
+  platforms, what the host needs, upgrading and uninstalling
+- [quickstart.md](quickstart.md) — from nothing to a verified backup
+  and a restore, with a local repository
+- [restic-compatibility.md](restic-compatibility.md) — the 0.17.1
+  floor, the versions CI tests, Ubuntu 24.04, and what Vaultline
+  relies on from restic
+
 ## Design & decisions
 
 - [architecture.md](architecture.md) — the design, crate layout, and the
@@ -12,6 +22,19 @@ The documentation tree, organized by concern.
   configuration & templates)
 - [release/RELEASE-CHECKLIST.md](release/RELEASE-CHECKLIST.md) — the
   reproducible release procedure (tag-driven, checksummed, smoke-tested)
+- [3.0/](3.0/) — the 3.0 research, design, decisions, roadmap and
+  implementation log, with the restic probes, and
+  [ADR-013](adr/013-3.0-direction.md)
+
+## Guides
+
+- [scheduling.md](scheduling.md) — systemd timers, `schedule run`, cron
+  in UTC, missed runs, and secrets in units
+- [verification.md](verification.md) — the levels L1–L6, `backup
+  verify`, app checks and the L6 rehearsal, and how the level is
+  recorded
+- [retention.md](retention.md) — the `keep_*` rules, the prune preview
+  and `--apply`, the reasons, and an interrupted reclaim
 
 ## Reference
 
@@ -19,12 +42,17 @@ The documentation tree, organized by concern.
   the validation rules, and the annotated example
 - [cli.md](cli.md) — commands, the exit-code contract, logging and output
   contracts
+- [exit-codes.md](exit-codes.md) — the exit codes and categories
+- [json.md](json.md) — the `--json` document: contract fields, schema
+  names, and what is stable
 - [policies.md](policies.md) — named policies: per-component schedules,
   retention and verification
 - [migration-3.0.md](migration-3.0.md) — upgrading from 2.x: restic,
   `config migrate`, the state file, rollback
 - [history-format.md](history-format.md) — the operation history: the
   JSON Lines format, what each command records, damage and rotation
+- [manifest-format.md](manifest-format.md) — the manifest each snapshot
+  carries, its tags, and discovery
 - [execution.md](execution.md) — time limits, signals, retries, hooks
   and the environment every child program gets
 - [credentials.md](credentials.md) — the four secret sources
@@ -55,5 +83,3 @@ The documentation tree, organized by concern.
 - [VAULTLINE-2X-STABILITY-AUDIT.md](VAULTLINE-2X-STABILITY-AUDIT.md) — the
   2026-12-24 release-readiness audit of 2.x: validation evidence, confirmed
   defects, and the FAIL decision that gates 3.0 work
-- [3.0/](3.0/) — the 3.0 research, design and roadmap (proposed; no 3.0
-  code exists yet) and [ADR-013](adr/013-3.0-direction.md)
