@@ -50,14 +50,29 @@ fn vaultline_bin() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("VAULTLINE_BIN") {
         return Some(PathBuf::from(p));
     }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.parent()?;
-    let bin = dir.join(if cfg!(windows) {
+    let name = if cfg!(windows) {
         "vaultline.exe"
     } else {
         "vaultline"
-    });
-    bin.is_file().then_some(bin)
+    };
+    // Beside this package's own binary, in the target directory, or (the
+    // old layout) two levels above this test; Cargo's build-dir layout
+    // keeps tests under target/<profile>/build/, so all three are tried.
+    let mut candidates =
+        vec![Path::new(env!("CARGO_BIN_EXE_vaultline-dashboard")).with_file_name(name)];
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    for profile in ["debug", "release"] {
+        candidates.push(target.join(profile).join(name));
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.parent()?.to_path_buf()))
+    {
+        candidates.push(dir.join(name));
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn restic_installed() -> bool {
