@@ -1,0 +1,29 @@
+# The optional Vaultline dashboard (ADR-014 §8): static HTML, CSS and
+# JavaScript on unprivileged nginx. The image holds no Vaultline binary,
+# no restic, no configuration and no secret. It talks to `vaultline serve`
+# on the host through VAULTLINE_API_URL.
+#
+#   docker build -f dashboard/Containerfile -t vaultline-dashboard dashboard
+#
+# The base is pinned by digest (nginx 1.30.6 on Alpine, the image index).
+FROM docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="vaultline-dashboard" \
+      org.opencontainers.image.description="Optional dashboard for vaultline serve (static files on unprivileged nginx)" \
+      org.opencontainers.image.source="https://github.com/bloopdex/vaultline" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
+
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY site/ /usr/share/vaultline-dashboard/
+
+ENV VAULTLINE_DASHBOARD_LISTEN="127.0.0.1:8080" \
+    VAULTLINE_DASHBOARD_HOSTS="localhost 127.0.0.1" \
+    VAULTLINE_API_URL="http://127.0.0.1:8737" \
+    NGINX_ENVSUBST_OUTPUT_DIR="/tmp"
+
+# The base image's unprivileged user.
+USER 101
+EXPOSE 8080

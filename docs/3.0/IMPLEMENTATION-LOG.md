@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 6 done (PR #19, `9161a22`). Phase 7a (credential sources, D-6) in review on `feat/3.0-phase7`. Phase 7b (`vaultline serve` and the dashboard image) next.
+- **Phase:** 7a done (PR #20, `1e82c76`). Phase 7b (`vaultline serve` and the dashboard image) in review on `feat/3.0-phase7b`. Phase 8 (hardening, security review, upgrade test, docs set) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,43 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 7b: `vaultline serve` and the dashboard image
+
+- **`vaultline serve`** (`vaultline-cli::serve`, new): the ADR-014 API on
+  `std::net`, no new crate. A bearer token in `<state_dir>/api-token`
+  (32 OS-random bytes, 0600 on unix, constant-time compare), a Host
+  check (421), loopback unless `--allow-remote`, bounded requests
+  (`vaultline-core::http`, new: 16 KiB head, 1 MiB body,
+  Content-Length only, 10 s, 16 connections). Reads and operations run
+  the binary itself with a fixed argv (`--flag=value`, snapshot after
+  `--`); operations are asynchronous (202, 409 when the server already
+  runs one for the app), cancellable (SIGTERM on unix; `taskkill /T /F`
+  on Windows). Config writes are off unless `--allow-config-write`,
+  then limited by `vaultline-core::edit` (new) to retention, schedules
+  and verification, with a `base` check (409), validation (422) and a
+  rolling `.bak`.
+- **`process::Cmd`** gains `vaultline_child()` (full environment, own
+  process group on unix) and `cancel_on(flag)`.
+- **The image** (`dashboard/`): static HTML/CSS/JS (text-only rendering,
+  token in `sessionStorage`, API-major banner) on
+  `nginxinc/nginx-unprivileged:1.30.6-alpine` pinned by index digest
+  `sha256:f5116ed4…cdf03`, uid 101, read-only root possible, strict
+  CSP, 421 outside `VAULTLINE_DASHBOARD_HOSTS`.
+- **CI:** job `dashboard` builds the image, scans it with Trivy 0.77.0
+  (pinned binary, sha256-verified), and runs
+  `scripts/ci-dashboard-smoke.sh` under Docker and Podman. The release
+  workflow pushes to GHCR (`<version>`, `<major>.<minor>`, `latest`)
+  and attests build provenance. A second fuzz target, `http_request`.
+- **Tests:** core 8 new (http 5, edit 3); cli unit 5 new (serve);
+  `tests/serve.rs` 6 new integration tests against real restic.
+- **Docs:** `docs/dashboard.md` (new: running both, what the token
+  allows, Docker Desktop, removal, the API reference), cli.md,
+  security.md, testing.md, index.md, limitations.md, CHANGELOG, ADR-014
+  implementation notes.
+- **Local run (Windows, restic 0.20.0):** 442 passed, 1 failed (`malicious_symlink_does_not_escape`, known), 19 ignored; clippy clean; `Cargo.lock` unchanged.
+- **No Docker locally:** the image, Trivy and the Docker/Podman smoke
+  are proven only by CI.
 
 ### 2026-12-25 — Phase 7a: credential sources (D-6)
 

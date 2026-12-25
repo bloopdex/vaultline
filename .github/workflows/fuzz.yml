@@ -27,3 +27,7 @@ jobs:
       - name: Fuzz smoke (config parser, 60s budget)
         working-directory: fuzz
         run: cargo fuzz run config_parser -- -max_total_time=60
+      # The request-head parser behind `vaultline serve` (ADR-014).
+      - name: Fuzz smoke (HTTP request head, 60s budget)
+        working-directory: fuzz
+        run: cargo fuzz run http_request -- -max_total_time=60

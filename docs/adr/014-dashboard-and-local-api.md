@@ -131,6 +131,27 @@ REST API, no remote management platform and no multi-user service.
   session storage and expiry, for one operator who already holds a
   token.
 
+## Implementation notes (Phase 7b, 2026-12-25)
+
+- Reads (`status`, `history`, `backup list`, the retention preview) run
+  as child commands too, not in-process, so they are exactly the CLI's
+  documents. A read is limited to 5 minutes.
+- The request-head parser lives in `vaultline-core::http`, where the
+  fuzz crate can reach it; the config-edit rule is
+  `vaultline-core::edit`.
+- The token comes from `/dev/urandom` on unix and `BCryptGenRandom` on
+  Windows: no new crate. `--show-token` prints it on every start, not
+  only the first.
+- Child commands get `serve`'s whole environment back (they are
+  Vaultline and need the configuration's secrets) and, on unix, their
+  own process group, so a terminal Ctrl-C reaches them once, through
+  `serve`.
+- The image renders its nginx server block into `/tmp` at start, so a
+  read-only root works. Trivy is installed as a pinned,
+  checksum-verified binary rather than through its GitHub Action.
+- Not built: `backup prune --apply`, `backup unlock` and `state
+  rebuild` through the API.
+
 ## Consequences
 
 - The CLI is unchanged by the dashboard's presence or absence. `serve`

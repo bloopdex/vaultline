@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use vaultline_core::error::{Category, ErrorKind, Result, VaultlineError};
@@ -149,6 +149,7 @@ pub struct Cmd {
     input: Option<Vec<u8>>,
     inherit_output: bool,
     cleanup: bool,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Cmd {
@@ -170,7 +171,39 @@ impl Cmd {
             input: None,
             inherit_output: false,
             cleanup: false,
+            cancel: None,
         }
+    }
+
+    /// A Vaultline child (`serve`, ADR-014). It is Vaultline itself, so it
+    /// gets the whole environment back, the scrubbed variables included
+    /// (it needs the configuration's secrets and scrubs its own children).
+    /// On unix it runs in its own process group: a Ctrl-C in the terminal
+    /// reaches only the server, which forwards one SIGTERM.
+    pub fn vaultline_child(&mut self) -> &mut Self {
+        for (name, value) in std::env::vars_os() {
+            if scrubbed(&name) {
+                self.command.env(name, value);
+            }
+        }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut self.command, 0);
+        self
+    }
+
+    /// Stop the child when `flag` is set (an API cancel). The child's own
+    /// result is returned, not an error: on unix it got SIGTERM and records
+    /// the interruption itself. On Windows the whole process tree is ended
+    /// (`taskkill /T /F`), so no restic outlives it (DECISIONS §12.5).
+    pub fn cancel_on(&mut self, flag: Arc<AtomicBool>) -> &mut Self {
+        self.cancel = Some(flag);
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
     }
 
     /// A cleanup step (unpausing a container): it runs even after a
@@ -313,8 +346,8 @@ impl Cmd {
         let ended = self.wait(&mut child, &what);
         // After a stop, a grandchild may still hold the pipes: wait briefly.
         let patience = match ended {
-            Ok(_) => None,
-            Err(_) => Some(Duration::from_secs(2)),
+            Ok(_) if !self.cancelled() => None,
+            _ => Some(Duration::from_secs(2)),
         };
         let stdout = collect(stdout, patience);
         let stderr = collect(stderr, patience);
@@ -343,6 +376,10 @@ impl Cmd {
             };
             if let Some(status) = child.try_wait().map_err(io)? {
                 return Ok(status);
+            }
+            if self.cancelled() {
+                cancel(child, self.grace);
+                return child.wait().map_err(io);
             }
             if self.interrupted() {
                 stop(child, self.grace);
@@ -397,6 +434,24 @@ fn stop(child: &mut Child, grace: Duration) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     true
+}
+
+/// Stop a cancelled child: SIGTERM and the grace period on unix; on
+/// Windows, end its whole process tree.
+fn cancel(child: &mut Child, grace: Duration) {
+    #[cfg(windows)]
+    {
+        let _ = grace;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+    }
+    #[cfg(not(windows))]
+    stop(child, grace);
 }
 
 type Pipe = mpsc::Receiver<Vec<u8>>;

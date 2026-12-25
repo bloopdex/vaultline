@@ -177,6 +177,36 @@ threat → boundary → defense → status.
 - **Status**: enforced — unit + integration tests pin that the link
   target's content never lands in the restored tree.
 
+## The local API and the dashboard (ADR-014)
+
+- **Threat**: another local user, a web page in the operator's browser
+  (CSRF, DNS rebinding) or a network peer drives backups and restores,
+  or turns the API into command execution.
+- **Boundary**: `vaultline serve`'s socket and the dashboard image's
+  nginx.
+- **Defense**: loopback by default; any other address needs
+  `--allow-remote`. A 32-byte bearer token from the OS random source,
+  in an owner-only file on unix, compared in constant time; no cookies,
+  so no CSRF, and no CORS headers. The Host header must be the listen
+  address or a `--public-host` (421 otherwise), in `serve` and in the
+  image's nginx. Requests are bounded (16 KiB head, 1 MiB body,
+  `Content-Length` only, 10 s, 16 connections). Each operation is a
+  fixed argv of the `vaultline` binary with typed, checked parameters;
+  no endpoint takes a command, and config writes are off unless
+  `--allow-config-write`, then limited to retention, schedules and
+  verification settings, so commands in the file cannot be changed. The
+  image runs as a non-root user with a read-only root possible, holds
+  no binary, configuration or secret, and sends a strict CSP. The page
+  renders server data as text only.
+- **Residual risk**: the token holder can run backups, verifications
+  and restores (with overwrites when asked) as the user running
+  `serve`. No TLS: remote use needs a reverse proxy or an SSH tunnel.
+  On Windows the token file's ACL is not checked.
+- **Status**: enforced — `tests/serve.rs` (token, Host, malformed
+  requests, refused parameters, config-write rules), the parser's unit,
+  mutation and fuzz tests, and the CI smoke of the image
+  ([dashboard.md](dashboard.md#tests)).
+
 ## Hostile configuration input
 
 - **Threat**: malformed or adversarial configuration files crashing the

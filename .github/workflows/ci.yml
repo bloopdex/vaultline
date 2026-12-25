@@ -2,6 +2,9 @@
 #   build-test: the code gates (fmt / clippy / test) on ubuntu + windows
 #   verify:     the supply-chain gates (cargo vet / cargo deny) + workflow
 #               self-validation, ubuntu only
+#   dashboard:  the dashboard image (ADR-014): built, scanned with Trivy,
+#               and smoke-tested under Docker and Podman against a real
+#               `vaultline serve`, ubuntu only
 # The Docker-gated tests (the container harness, PostgreSQL/MySQL/MariaDB
 # round trips, the sidecar/pause-first volume proofs, the SFTP and
 # named-volume proofs) are #[ignore]d by default and run on the ubuntu job
@@ -212,3 +215,35 @@ jobs:
           cargo deny check
       - name: Workflow self-validation
         run: python scripts/check-workflows.py
+
+  dashboard:
+    name: dashboard image (build, Trivy, Docker and Podman smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install restic and Podman
+        run: sudo apt-get update && sudo apt-get install -y restic podman
+      - name: Build vaultline
+        run: cargo build --locked -p vaultline-cli
+      # Trivy, pinned and checksum-verified (not the trivy-action wrapper).
+      # Fixable critical and high findings fail the job.
+      - name: Install Trivy (pinned)
+        run: |
+          curl -fsSLo trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf trivy.tgz -C "$RUNNER_TEMP/trivy" trivy
+          rm trivy.tgz
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - name: Build the image (Docker)
+        run: docker build -f dashboard/Containerfile -t vaultline-dashboard:ci dashboard
+      - name: Scan the image (Trivy)
+        run: trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress vaultline-dashboard:ci
+      - name: Smoke (Docker)
+        run: sh scripts/ci-dashboard-smoke.sh docker vaultline-dashboard:ci target/debug/vaultline
+      - name: Build and smoke (Podman)
+        run: |
+          podman build -f dashboard/Containerfile -t localhost/vaultline-dashboard:ci dashboard
+          sh scripts/ci-dashboard-smoke.sh podman localhost/vaultline-dashboard:ci target/debug/vaultline

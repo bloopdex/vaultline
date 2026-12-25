@@ -27,6 +27,8 @@ vaultline history       show the recorded operations, newest first
 vaultline timer generate write the systemd service/timer unit files
 vaultline timer install   install the units into /etc/systemd/system
                           (Linux only; enables without starting)
+vaultline serve         serve the local JSON API for the dashboard
+                        (127.0.0.1:8737, bearer token; docs/dashboard.md)
 vaultline --version
 ```
 
@@ -626,6 +628,28 @@ refused; rename one.
 `install` writes the units into `/etc/systemd/system`, daemon-reloads,
 and enables the timers — Linux only, and it never starts them; start
 is an explicit `--now`.
+
+### `vaultline serve`
+
+```
+vaultline serve [--config <path>]... [--listen ADDR] [--allow-remote]
+                [--public-host HOST:PORT]... [--show-token] [--allow-config-write]
+```
+
+Serves the JSON API the [dashboard](dashboard.md) uses, until Ctrl-C or
+SIGTERM (exit 130). Every configuration given is validated at start; an
+invalid one, or two naming the same application, exit 2.
+
+- `--listen` (default `127.0.0.1:8737`): an address that is not
+  loopback needs `--allow-remote`, or `serve` exits 2.
+- `--public-host`: another Host header value to accept, with its port.
+- `--show-token`: print the token kept in `<state_dir>/api-token`
+  (created on first start, `0600` on unix).
+- `--allow-config-write`: allow `PUT` of retention, schedule and
+  verification changes only.
+
+The API, its limits and what the token allows are in
+[dashboard.md](dashboard.md#the-api).
 
 ## Global flags
 

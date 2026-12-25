@@ -115,6 +115,17 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   `policy` field, the text form prints each policy's rules and the
   deciding policy, and the history records the snapshots the preview
   would forget and the apply forgot.
+- **`vaultline serve` and the dashboard image**
+  ([docs/dashboard.md](docs/dashboard.md), ADR-014). `serve` is a local
+  JSON API (`/api/v1/`, 127.0.0.1:8737 by default) with a bearer token
+  and a Host check. It runs each read and operation as a `vaultline`
+  command, so locks, validation, history and exit codes are the CLI's.
+  Operations: backup, verify, restore preview, restore, cancel. Config
+  writes are off unless `--allow-config-write`, then limited to
+  retention, schedules and verification. The optional image
+  `ghcr.io/bloopdex/vaultline-dashboard` is static files on unprivileged
+  nginx, pinned by digest, Trivy-scanned and smoke-tested under Docker
+  and Podman.
 - **Credential sources** ([docs/credentials.md](docs/credentials.md)).
   Every secret (the repository password, S3 keys, the FTP password,
   database URLs) takes exactly one of `<name>_env`, `<name>_credential`
