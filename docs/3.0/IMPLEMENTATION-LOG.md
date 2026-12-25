@@ -125,6 +125,23 @@ result that was not observed.
 - **Docs:** execution.md (new), config.md, policies.md, cli.md,
   history-format.md, limitations.md (the signal limitation rewritten;
   Windows process trees), security.md, migration-3.0.md §5, CHANGELOG.
+- **CI** (PR #17, run 51689848712, `4980bdf`, all 6 checks green):
+
+  | Job | Passed | Failed | Ignored |
+  |---|---|---|---|
+  | Linux, restic 0.17.1 | 405 | 0 | 0 |
+  | Linux, restic 0.18.1 | 405 | 0 | 0 |
+  | Linux, restic 0.20.0 | 405 | 0 | 0 |
+  | Windows | 382 | 0 | 19 |
+  | Linux, restic 0.16.4 refusal | 1 | 0 | 0 |
+
+  - `sigterm_during_backup_prune_check_and_restore_is_interrupted` ran
+    and passed in all three Linux jobs.
+  - Two earlier runs failed and were fixed:
+    - run 51688282420: cargo-vet rejected `ctrlc` (see Signals);
+    - run 51688798492: the signal test made the fake hang on `restore`
+      for verify, which at L1–L3 runs only `snapshots`. Backup and
+      prune interruption already passed there.
 
 ### 2026-12-24 — Phase 3b: operation history, state v2
 
