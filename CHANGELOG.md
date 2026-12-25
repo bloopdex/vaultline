@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.0.1 — 2026-12-25
+
+A patch release: [docs/release/3.0.1.md](docs/release/3.0.1.md). No
+configuration, state or JSON change.
+
+### Fixed
+- **Restores keep owners and directory modes.** Since 2.0.1 both
+  restore paths (`restore --from-engine` and the plan-based
+  `restore`) promote from a staging directory, and promotion
+  recreated every directory as the restoring user with the umask, and
+  every file without its owner. A root restore therefore brought
+  service files back owned by root and directories `0700` under
+  `umask 077`: found on a production host, where a restored MySQL init
+  directory was unreadable to MySQL and a restored secret to the app.
+  New files and directories now get the owner and mode the snapshot
+  recorded, as restic does. The snapshots were never affected.
+  Affected: 2.0.1, 2.0.2, 2.0.3, 3.0.0.
+
 ## 3.0.0 — 2026-12-25
 
 The first 3.0 release. Release notes:

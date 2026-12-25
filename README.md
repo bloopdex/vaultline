@@ -187,7 +187,7 @@ What is missing, and what happens instead, is recorded in
 
 ## Install
 
-> **Security: run 2.0.1 or later (current: 3.0.0; 2.0.x: 2.0.3).** Every release
+> **Security: run 2.0.1 or later (current: 3.0.1; 2.0.x: 2.0.3).** Every release
 > before 2.0.1 can print the repository password when the repository is
 > locked or the password is wrong. Check your logs and rotate if needed:
 > [security advisory](docs/security-advisory-2.0.1.md). 2.0.1 also
@@ -203,18 +203,18 @@ installers, `docs/release/RELEASE-CHECKLIST.md` documents the pipeline):
 ```sh
 # Linux x86_64 — downloads the static musl binary, verifies SHA-256,
 # installs to ~/.local/bin/vaultline
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.0.0/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.0.1/install.sh)"
 
 # or a pinned version / mirror
-sh scripts/install.sh 3.0.0
+sh scripts/install.sh 3.0.1
 ```
 
 ```powershell
 # Windows x86_64 — same contract, installs under %LOCALAPPDATA%\Programs
-powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 3.0.0
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 3.0.1
 ```
 
-These install 3.0.0; name `2.0.3` to stay on the 2.0.x line, and read
+These install 3.0.1; name `2.0.3` to stay on the 2.0.x line, and read
 [docs/migration-3.0.md](docs/migration-3.0.md) before upgrading. The
 full page, with uninstalling, is
 [docs/install.md](docs/install.md).

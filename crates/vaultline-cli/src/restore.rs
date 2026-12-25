@@ -401,7 +401,11 @@ pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
         }
 
         if metadata.is_dir() {
+            let existed = std::fs::symlink_metadata(&to).is_ok();
             copied += copy_tree_into(&from, &to)?;
+            if !existed {
+                restore_dir_metadata(&metadata, &to)?;
+            }
         } else {
             copy_file_new(&from, &to)?;
             copied += 1;
@@ -2254,19 +2258,68 @@ pub(crate) fn copy_file_new(src: &Path, dst: &Path) -> Result<()> {
         Err(e) => return Err(io("create the destination", e)),
     };
     std::io::copy(&mut reader, &mut writer).map_err(|e| io("write", e))?;
-    #[allow(unused_mut)]
-    let mut permissions = reader
+    let source = reader
         .metadata()
-        .map_err(|e| io("read the source mode", e))?
-        .permissions();
+        .map_err(|e| io("read the source mode", e))?;
+    #[allow(unused_mut)]
+    let mut permissions = source.permissions();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // Owner before mode: a chown can clear mode bits.
+        unless_eperm(std::os::unix::fs::fchown(
+            &writer,
+            Some(source.uid()),
+            Some(source.gid()),
+        ))
+        .map_err(|e| io("set the owner", e))?;
         permissions = std::fs::Permissions::from_mode(permissions.mode() & 0o777);
     }
     writer
         .set_permissions(permissions)
         .map_err(|e| io("set the mode", e))
+}
+
+/// Give a promoted directory the owner and mode the snapshot recorded, as
+/// restic does: the owner where the system allows it, the mode without the
+/// setuid, setgid and sticky bits. Called once the directory's entries are
+/// written, so a read-only directory still receives them.
+pub(crate) fn restore_dir_metadata(snapshot: &std::fs::Metadata, dest: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let io = |what: &str, e: std::io::Error| {
+            VaultlineError::with_source(
+                ErrorKind::Io,
+                format!("cannot set the {what} of {}", dest.display()),
+                e,
+            )
+        };
+        unless_eperm(std::os::unix::fs::lchown(
+            dest,
+            Some(snapshot.uid()),
+            Some(snapshot.gid()),
+        ))
+        .map_err(|e| io("owner", e))?;
+        std::fs::set_permissions(
+            dest,
+            std::fs::Permissions::from_mode(snapshot.mode() & 0o777),
+        )
+        .map_err(|e| io("mode", e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (snapshot, dest);
+    Ok(())
+}
+
+/// A restore without root cannot give entries another user's owner; like
+/// restic, it keeps its own then (EPERM), and fails on anything else.
+#[cfg(unix)]
+fn unless_eperm(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => Ok(()),
+        other => other,
+    }
 }
 
 fn copy_without_overwrite(src: &Path, dst: &Path) -> Result<()> {
