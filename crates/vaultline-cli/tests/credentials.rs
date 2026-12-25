@@ -141,7 +141,11 @@ impl Fixture {
                 }
             }
         }
-        assert!(texts.len() > 4, "{scenario}: something was checked");
+        // A refused run writes no state, so only its output is there to scan.
+        assert!(
+            !self.outputs.is_empty(),
+            "{scenario}: something was checked"
+        );
         for (place, text) in &texts {
             for form in forms() {
                 assert!(
