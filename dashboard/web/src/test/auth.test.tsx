@@ -136,7 +136,7 @@ describe("authentication flows", () => {
     };
     const { router, calls } = renderApp("/backups", routes);
     await waitFor(() => expect(router.state.location.pathname).toBe("/enroll-mfa"));
-    expect(screen.getByRole("button", { name: "Continue to the dashboard" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Continue to the dashboard" })).toBeDisabled();
     await user.click(await screen.findByRole("button", { name: /Set up two-factor authentication/ }));
     await user.type(await screen.findByLabelText("Code from the app"), "123456");
     await user.click(screen.getByRole("button", { name: /turn on|enable|verify/i }));
