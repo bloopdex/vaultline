@@ -2099,20 +2099,14 @@ fn restore_database(
             info!(database, target = target_path, "sqlite database restored");
         }
         DatabaseType::PostgreSql => {
-            let DatabaseConnection::UrlEnv(env_name) = &db.connection else {
+            let DatabaseConnection::Url(secret) = &db.connection else {
                 return Err(VaultlineError::new(
                     ErrorKind::Internal,
-                    "postgresql database without url_env — this is a bug".to_string(),
+                    "postgresql database without a connection string source — this is a bug"
+                        .to_string(),
                 ));
             };
-            let conninfo = std::env::var(env_name).map_err(|_| {
-                VaultlineError::new(
-                    ErrorKind::Config,
-                    format!(
-                        "environment variable {env_name} is not set (the restore target connection)"
-                    ),
-                )
-            })?;
+            let conninfo = crate::secret::resolve(secret, "the restore target connection")?;
             let parsed = crate::database::parse_conninfo(&conninfo)?;
             let sanitized = with_dbname(&parsed, target_database).sanitized();
             let pg_restore = locate_tool("VAULTLINE_PGRESTORE", "pg_restore")?;
@@ -2157,20 +2151,13 @@ fn restore_database(
             info!(database, "postgresql database restored via pg_restore");
         }
         DatabaseType::MySql | DatabaseType::MariaDb => {
-            let DatabaseConnection::UrlEnv(env_name) = &db.connection else {
+            let DatabaseConnection::Url(secret) = &db.connection else {
                 return Err(VaultlineError::new(
                     ErrorKind::Internal,
-                    "mysql database without url_env — this is a bug".to_string(),
+                    "mysql database without a connection string source — this is a bug".to_string(),
                 ));
             };
-            let conninfo = std::env::var(env_name).map_err(|_| {
-                VaultlineError::new(
-                    ErrorKind::Config,
-                    format!(
-                        "environment variable {env_name} is not set (the restore target connection)"
-                    ),
-                )
-            })?;
+            let conninfo = crate::secret::resolve(secret, "the restore target connection")?;
             let parsed = crate::database::parse_conninfo(&conninfo)?;
             let mysql = locate_tool("VAULTLINE_MYSQL", "mysql")?;
             let mut command = crate::process::Cmd::new(&mysql);

@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 5 done (PR #18, `cadc63d`). Phase 6 (restore and retention) in review on `feat/3.0-phase6`. Phase 7 (CLI completeness, credentials, the dashboard) next.
+- **Phase:** 6 done (PR #19, `9161a22`). Phase 7a (credential sources, D-6) in review on `feat/3.0-phase7`. Phase 7b (`vaultline serve` and the dashboard image) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,38 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 7a: credential sources (D-6)
+
+- **Model.** A typed `Secret` (`Env`, `Credential`, `File`, `Command`)
+  replaces the env-name strings for the repository password, the S3
+  keys, the FTP password and database URLs. The wire format keeps
+  `<name>_env` and adds `<name>_credential`, `<name>_file` and
+  `<name>_command`. Exactly one source per secret; two are a
+  validation error naming both fields. The required-field error paths
+  are unchanged (`application.storage.password_env`, …).
+- **Resolution** (`vaultline-cli::secret`, new): read once per process
+  and cached. Files must be owner-only on unix (`mode & 0o077 == 0`,
+  owned by the effective user). Commands run through the scrubbed
+  `process::Cmd` with a 30 s limit; a failure's stderr is shown with the
+  value redacted. Every value read joins the redaction list used for
+  errors and history.
+- **systemd.** `timer generate` adds `LoadCredential=<name>` per
+  credential source. The env-file hint no longer prints an empty list
+  when no variable is needed (regression test
+  `hints_without_env_variables_name_no_empty_list`, failing first).
+- **doctor** gains a `credentials` check (warning per unavailable
+  source; commands are not run).
+- **Tests:** 3 core unit, 5 `secret` unit, 2 `timer` unit, 5 integration
+  (`tests/credentials.rs`, hostile password, every output and state
+  file scanned), and the `timer_generate_writes_unit_files` variant.
+- **Docs:** `docs/credentials.md` (new; includes the 0.8.0–2.0.0
+  advisory), config.md, security.md, cli.md, testing.md, index.md,
+  CHANGELOG.
+- **Not done:** Windows ACL check on secret files; `vaultline key
+  rotate`. Both are listed in credentials.md under "Not in 3.0".
+- **Local run (Windows, restic 0.20.0):** 423 passed, 1 failed (`malicious_symlink_does_not_escape`, needs the symlink privilege; known), 19 ignored. clippy clean.
+- **CI run 51707253152** (`f21ae81`): Linux restic 0.17.1, 0.18.1 and 0.20.0 451/0/0 each; Windows 424/0/19; the 0.16.4 refusal 1/0/0. The unix permission refusal and `systemd-analyze verify` of a `LoadCredential=` unit ran (no skip note). The first run (51705934203, `9ff3360`) failed on Linux: the leak scan required more than four texts, but a refused run has no state files. The guard now requires captured output (`f21ae81`); the refusal itself had passed.
 
 ### 2026-12-25 — Phase 6: restore and retention
 

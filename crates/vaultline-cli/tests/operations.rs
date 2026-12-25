@@ -552,6 +552,33 @@ fn timer_generate_writes_unit_files() {
         .code(2)
         .stderr(predicate::str::contains("no schedules declared"));
 
+    // D-6: a credential source adds LoadCredential= to the services.
+    let cred_dir = fixture._dir.path().join("credential");
+    std::fs::create_dir_all(&cred_dir).expect("dir");
+    let cred_config = cred_dir.join("vaultline.yml");
+    let config = std::fs::read_to_string(&fixture.config)
+        .expect("config")
+        .replace(
+            "password_env: VAULTLINE_TEST_PASSWORD",
+            "password_credential: restic-pw",
+        );
+    std::fs::write(&cred_config, config).expect("write");
+    let mut generate = vaultline();
+    fixture.envs(&mut generate);
+    generate
+        .args(["timer", "generate", "--config"])
+        .arg(&cred_config)
+        .arg("--out")
+        .arg(cred_dir.join("units"))
+        .assert()
+        .success();
+    let cred_service = cred_dir.join("units").join("vaultline-thornwa.service");
+    let service = std::fs::read_to_string(&cred_service).expect("service");
+    assert!(
+        service.contains("\nLoadCredential=restic-pw\n"),
+        "{service}"
+    );
+
     // Where systemd exists (the Linux CI job), it must accept what we
     // generate: the UTC calendar expressions and the unit files.
     #[cfg(target_os = "linux")]
@@ -578,6 +605,7 @@ fn timer_generate_writes_unit_files() {
                     .collect();
                 let mut args: Vec<&std::ffi::OsStr> = vec!["verify".as_ref()];
                 args.extend(units.iter().map(|p| p.as_os_str()));
+                args.push(cred_service.as_os_str());
                 let out = analyze(&args).expect("run");
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 assert!(out.status.success(), "systemd-analyze verify: {stderr}");

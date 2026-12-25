@@ -216,8 +216,12 @@ directly under `application` (the 2.x layout); `policies`,
 
 ## Secrets
 
-Every credential field names an **environment variable** — the value never
-appears in the file:
+The value of a secret never appears in the file. Each secret takes
+exactly one source: `<name>_env` (an environment variable),
+`<name>_credential` (a systemd credential), `<name>_file` (an
+owner-only file) or `<name>_command` (a command's output). Two sources
+for one secret are a validation error. The examples below use `_env`;
+[credentials.md](credentials.md) describes all four.
 
 - `storage.password_env` (required, every backend) — the restic
   repository password.
@@ -238,7 +242,8 @@ appears in the file:
 Validation forbids literal credentials (`must name the environment
 variable … (never a literal)`); the generated templates carry env-var
 names only. Export the variables before running any command — Vaultline
-fails with a named error when one is unset.
+fails with a named error (exit 6) when one is unset. The region is
+always an environment variable.
 
 ## YAML quoting pitfalls
 
@@ -276,7 +281,9 @@ with an alphanumeric (`thornwa`, `thorn-wa2`; not `Thornwa`, `-thornwa`,
   non-empty; `config_refs.path` non-empty
 - server databases require `url_env` (and reject `path`); SQLite requires
   `path` (and rejects `url_env`); SQLite rejects `format = "custom"`
-- storage: `password_env` required for every kind; per-kind required
+- storage: a password source required for every kind (exactly one of
+  `password_env`, `_credential`, `_file`, `_command`; the same rule for
+  every other secret); per-kind required
   fields (local: `path`; s3: `endpoint`, `bucket`, `access_key_env`,
   `secret_key_env`; sftp: `host`, `user`, `path` (the remote repository
   directory), `port` 1–65535; ftp: `host`, `user`, `path`,

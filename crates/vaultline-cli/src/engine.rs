@@ -615,7 +615,7 @@ impl ResticFailure {
                 ErrorKind::Config,
                 Category::Credentials,
                 // Never the value: this text reaches stderr and the logs.
-                "the repository password was rejected — check the environment variable named by application.storage.password_env".to_string(),
+                "the repository password was rejected — check its source (application.storage.password_env, _credential, _file or _command)".to_string(),
             ),
             ResticFailure::Interrupted => VaultlineError::categorized(
                 ErrorKind::Operational,
@@ -654,7 +654,7 @@ fn transport_hint(stderr: &str) -> Option<&'static str> {
         )
     } else if stderr.contains("FTP connection") && stderr.contains(": 530 ") {
         Some(
-            "FTP login rejected: check storage.user and the variable storage.ftp_password_env names",
+            "FTP login rejected: check storage.user and the ftp_password source (storage.ftp_password_env, _credential, _file or _command)",
         )
     } else if stderr.contains("tls: failed to verify certificate") || stderr.contains("x509: ") {
         Some(

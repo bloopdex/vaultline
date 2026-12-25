@@ -182,19 +182,10 @@ pub fn state_dir() -> Result<PathBuf> {
         })
 }
 
-/// Resolve the repository password from the environment variable named by
-/// the definition. Never from the configuration file.
+/// The repository password, from its configured source (D-6). Never from
+/// the configuration file itself.
 pub fn resolve_password(app: &Application) -> Result<String> {
-    std::env::var(&app.storage.password_env).map_err(|_| {
-        VaultlineError::categorized(
-            ErrorKind::Config,
-            vaultline_core::error::Category::Credentials,
-            format!(
-                "environment variable {} (application.storage.password_env) is not set — export it before backing up",
-                app.storage.password_env
-            ),
-        )
-    })
+    crate::secret::resolve(&app.storage.password, "application.storage.password")
 }
 
 /// The restic repository URL for the declared storage target (ADR-V0-4:
@@ -259,8 +250,8 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
         StorageKind::S3Compatible {
             endpoint,
             region,
-            access_key_env,
-            secret_key_env,
+            access_key,
+            secret_key,
             ..
         } => {
             if config::is_plaintext_s3(Some(endpoint)) {
@@ -269,15 +260,21 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
             let mut envs = vec![
                 (
                     String::from("AWS_ACCESS_KEY_ID"),
-                    resolve_env(access_key_env)?,
+                    crate::secret::resolve(access_key, "application.storage.access_key")?,
                 ),
                 (
                     String::from("AWS_SECRET_ACCESS_KEY"),
-                    resolve_env(secret_key_env)?,
+                    crate::secret::resolve(secret_key, "application.storage.secret_key")?,
                 ),
             ];
             if let Some(region_env) = region {
-                envs.push((String::from("AWS_DEFAULT_REGION"), resolve_env(region_env)?));
+                envs.push((
+                    String::from("AWS_DEFAULT_REGION"),
+                    crate::secret::resolve(
+                        &vaultline_core::model::Secret::Env(region_env.clone()),
+                        "application.storage.region",
+                    )?,
+                ));
             }
             Ok(envs)
         }
@@ -304,14 +301,13 @@ pub fn storage_envs(app: &Application) -> Result<Vec<(String, String)>> {
             Ok(Vec::new())
         }
         StorageKind::Ftp {
-            ftp_password_env,
-            tls,
-            ..
+            ftp_password, tls, ..
         } => {
             if *tls == FtpTls::None {
                 warn!("{}", config::PLAINTEXT_FTP_WARNING);
             }
-            let password = resolve_env(ftp_password_env)?;
+            let password =
+                crate::secret::resolve(ftp_password, "application.storage.ftp_password")?;
             Ok(vec![
                 // The user's rclone.conf never shapes this remote.
                 (String::from("RCLONE_CONFIG"), String::new()),
@@ -445,18 +441,6 @@ fn rclone_program_opt(bin: &Path) -> Result<String> {
         ));
     }
     Ok(format!("rclone.program='{bin}'"))
-}
-
-fn resolve_env(name: &str) -> Result<String> {
-    std::env::var(name).map_err(|_| {
-        VaultlineError::categorized(
-            ErrorKind::Config,
-            vaultline_core::error::Category::Credentials,
-            format!(
-                "environment variable {name} is not set (referenced by the storage configuration)"
-            ),
-        )
-    })
 }
 
 /// Replace the userinfo of every `scheme://user:token@host` URL in `text`
@@ -1611,7 +1595,7 @@ mod tests {
                 path: "/var/backups".to_string(),
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(repo_url(&app).expect("url"), "/var/backups/thornwa");
     }
@@ -1623,7 +1607,7 @@ mod tests {
                 path: "/var/backups/".to_string(),
             },
             repository: Some("repo-a".to_string()),
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(repo_url(&app).expect("url"), "/var/backups/repo-a");
     }
@@ -1635,11 +1619,11 @@ mod tests {
                 endpoint: "https://s3.example.com".to_string(),
                 bucket: "backups".to_string(),
                 region: None,
-                access_key_env: "AK".to_string(),
-                secret_key_env: "SK".to_string(),
+                access_key: vaultline_core::model::Secret::Env("AK".to_string()),
+                secret_key: vaultline_core::model::Secret::Env("SK".to_string()),
             },
             repository: Some("repo-a".to_string()),
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(
             repo_url(&app).expect("url"),
@@ -1659,7 +1643,7 @@ mod tests {
                 known_hosts: None,
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(
             repo_url(&app).expect("url"),
@@ -1686,7 +1670,7 @@ mod tests {
                 known_hosts: None,
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         // No BatchMode, key, or known-hosts override: the agent /
         // ~/.ssh/config path is otherwise unchanged (an interactive run may
@@ -1709,7 +1693,7 @@ mod tests {
                 known_hosts: Some("/home/me/known hosts".to_string()),
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(
             restic_storage_opts(&app).expect("opts"),
@@ -1741,7 +1725,7 @@ mod tests {
                 known_hosts: None,
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         // key_file alone: no StrictHostKeyChecking override — the user's
         // ssh configuration still governs host keys.
@@ -1762,7 +1746,7 @@ mod tests {
                 known_hosts: Some("/home/me/known_hosts".to_string()),
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert_eq!(
             restic_storage_opts(&app).expect("opts"),
@@ -1781,12 +1765,12 @@ mod tests {
                 host: "ftp.example.com".to_string(),
                 port: 21,
                 user: "user@host,x".to_string(),
-                ftp_password_env: "FTP_PW".to_string(),
+                ftp_password: vaultline_core::model::Secret::Env("FTP_PW".to_string()),
                 path: "/backups/".to_string(),
                 tls,
             },
             repository: Some("repo-a".to_string()),
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         })
     }
 
@@ -1815,11 +1799,10 @@ mod tests {
     #[test]
     fn ftp_missing_password_variable_is_named() {
         let mut app = ftp_app(FtpTls::Explicit);
-        if let StorageKind::Ftp {
-            ftp_password_env, ..
-        } = &mut app.storage.kind
-        {
-            *ftp_password_env = "VAULTLINE_TEST_SURELY_UNSET_FTP_PW".to_string();
+        if let StorageKind::Ftp { ftp_password, .. } = &mut app.storage.kind {
+            *ftp_password = vaultline_core::model::Secret::Env(
+                "VAULTLINE_TEST_SURELY_UNSET_FTP_PW".to_string(),
+            );
         }
         let err = storage_envs(&app).expect_err("unset variable");
         // 3.0 contract (DECISIONS §4): a missing secret is `credentials`, exit 6.
@@ -1852,7 +1835,7 @@ mod tests {
                 path: "/var/backups".to_string(),
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         assert!(restic_storage_opts(&app).expect("opts").is_empty());
     }
@@ -1869,7 +1852,7 @@ mod tests {
                 known_hosts: None,
             },
             repository: None,
-            password_env: "PW".to_string(),
+            password: vaultline_core::model::Secret::Env("PW".to_string()),
         });
         let err = storage_envs(&app).expect_err("missing file");
         assert!(err.to_string().contains("key_file"));
@@ -1917,7 +1900,7 @@ mod tests {
                 path: "/tmp/x".to_string(),
             },
             repository: None,
-            password_env: "RESTIC_PASSWORD_THORNWA".to_string(),
+            password: vaultline_core::model::Secret::Env("RESTIC_PASSWORD_THORNWA".to_string()),
         });
         let err = resolve_password(&app).expect_err("unset");
         assert!(err.to_string().contains("RESTIC_PASSWORD_THORNWA"));
