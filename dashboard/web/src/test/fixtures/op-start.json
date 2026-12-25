@@ -1,0 +1,22 @@
+{
+  "app": "shop",
+  "args": [
+    "restore",
+    "--config=/srv/demo/shop.yml",
+    "--target=/srv/demo/restore/.staging",
+    "--preview",
+    "--json",
+    "--",
+    "latest"
+  ],
+  "cancel_requested": false,
+  "elapsed_seconds": 0,
+  "error": null,
+  "exit_code": null,
+  "id": "op-1",
+  "kind": "restore-preview",
+  "outcome": null,
+  "result": null,
+  "started_at": "2026-12-25T15:01:03Z",
+  "state": "running"
+}

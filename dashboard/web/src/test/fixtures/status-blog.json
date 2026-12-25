@@ -1,0 +1,87 @@
+{
+  "application": "blog",
+  "exit_code": 0,
+  "health": {
+    "offline": false,
+    "policies": [
+      {
+        "last_backup": {
+          "at": "2026-12-25T15:00:34.551Z",
+          "level": 2,
+          "level_meaning": "repository integrity verified (restic check)",
+          "op": "20261225T150031.675Z-2328-1818",
+          "outcome": "success",
+          "snapshot_ids": [
+            "blog-1798210831-2b9efec8"
+          ]
+        },
+        "last_check": {
+          "at": "2026-12-25T15:00:34.551Z",
+          "level": 2,
+          "level_meaning": "repository integrity verified (restic check)",
+          "op": "20261225T150031.675Z-2328-1818",
+          "outcome": "success",
+          "snapshot_ids": [
+            "blog-1798210831-2b9efec8"
+          ]
+        },
+        "last_successful_backup": {
+          "at": "2026-12-25T15:00:34.551Z",
+          "level": 2,
+          "level_meaning": "repository integrity verified (restic check)",
+          "op": "20261225T150031.675Z-2328-1818",
+          "outcome": "success",
+          "snapshot_ids": [
+            "blog-1798210831-2b9efec8"
+          ]
+        },
+        "last_verified": null,
+        "missed_runs": 0,
+        "policy": "default",
+        "reasons": [],
+        "recoverable": "yes",
+        "recoverable_reason": "snapshot blog-1798210831-2b9efec8 is in the repository and describes itself",
+        "state": "ok"
+      }
+    ],
+    "reasons": [],
+    "state": "ok"
+  },
+  "operations": {
+    "last_prune_at": null,
+    "prune_runs": 0
+  },
+  "outcome": "success",
+  "retention": {
+    "policy": {
+      "keep_daily": 0,
+      "keep_last": 5,
+      "keep_monthly": 0,
+      "keep_weekly": 0,
+      "keep_yearly": 0
+    },
+    "projected_forgettable": 0,
+    "projected_kept": 2
+  },
+  "schedules": {
+    "backup": {
+      "cron": "0 * * * *",
+      "next": "\"0 * * * *\" — next occurrence 2026-12-25T16:00:00+00:00"
+    },
+    "verification": {
+      "cron": null,
+      "last_run_at": null,
+      "next": "none declared"
+    }
+  },
+  "schema": "vaultline.status/1",
+  "snapshots": {
+    "last_backup_at": "2026-12-25T15:00:34.541719200Z",
+    "latest_id": "blog-1798210831-2b9efec8",
+    "latest_verification_level": 2,
+    "policy_verification_level": 2,
+    "pruned": 0,
+    "recorded": 2
+  },
+  "storage": "local"
+}

@@ -1,0 +1,12 @@
+{
+  "app": "shop",
+  "path": "/srv/demo/shop.yml",
+  "text": "version: 2\napplication:\n  name: \"shop\"\n  description: \"Demo shop\"\n  sources:\n    files:\n      - name: uploads\n        paths: [\"/srv/demo/data/shop/uploads\"]\n      - name: database\n        paths: [\"/srv/demo/data/shop/db\"]\n  storage:\n    kind: local\n    path: /srv/demo/repo-shop\n    password_env: RESTIC_PASSWORD_SHOP\n  policies:\n    - name: default\n      schedule: \"30 2 * * *\"\n      retention: { keep_last: 3, keep_daily: 7 }\n      verification: { level: 3, schedule: \"0 4 * * 0\" }\n  restore:\n    steps:\n      - restore_files: { source: uploads, target: /srv/demo/restore/shop/uploads }\n      - restore_files: { source: database, target: /srv/demo/restore/shop/db }\n",
+  "validation": {
+    "errors": [],
+    "valid": true,
+    "version": 2,
+    "warnings": []
+  },
+  "writable": false
+}

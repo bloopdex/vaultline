@@ -1,0 +1,116 @@
+{
+  "operations": [
+    {
+      "app": "shop",
+      "args": [
+        "restore",
+        "--config=/srv/demo/shop.yml",
+        "--target=/srv/demo/restore/.staging",
+        "--preview",
+        "--json",
+        "--",
+        "latest"
+      ],
+      "cancel_requested": false,
+      "elapsed_seconds": 0,
+      "error": null,
+      "exit_code": 0,
+      "id": "op-1",
+      "kind": "restore-preview",
+      "outcome": "success",
+      "result": {
+        "application": "shop",
+        "changes": [
+          {
+            "action": "create",
+            "kind": "dir",
+            "path": "/srv/demo/restore/shop/uploads",
+            "size": 0
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/f1.txt",
+            "size": 17
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/f2.txt",
+            "size": 13
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/f3.txt",
+            "size": 13
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/f4.txt",
+            "size": 13
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/f5.txt",
+            "size": 13
+          },
+          {
+            "action": "create",
+            "kind": "dir",
+            "path": "/srv/demo/restore/shop/uploads/img",
+            "size": 0
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/uploads/img/a.bin",
+            "size": 200000
+          },
+          {
+            "action": "create",
+            "kind": "dir",
+            "path": "/srv/demo/restore/shop/db",
+            "size": 0
+          },
+          {
+            "action": "create",
+            "kind": "file",
+            "path": "/srv/demo/restore/shop/db/dump.sql",
+            "size": 16
+          }
+        ],
+        "engine_snapshot": "5565a9f89e80d54bf91eea8c2c3bff0fc0cb832086c6992716170f10c54553a2",
+        "exit_code": 0,
+        "files": {
+          "bytes": 200085,
+          "conflict": 0,
+          "create": 7,
+          "overwrite": 0,
+          "skip": 0
+        },
+        "outcome": "success",
+        "overwrite": "never",
+        "policy": "default",
+        "schema": "vaultline.restore/1",
+        "snapshot": "shop-1798210826-1e2315b8",
+        "steps": [
+          {
+            "detail": "source \"uploads\" → /srv/demo/restore/shop/uploads",
+            "index": 0,
+            "kind": "restore_files"
+          },
+          {
+            "detail": "source \"database\" → /srv/demo/restore/shop/db",
+            "index": 1,
+            "kind": "restore_files"
+          }
+        ]
+      },
+      "started_at": "2026-12-25T15:01:03Z",
+      "state": "finished"
+    }
+  ]
+}

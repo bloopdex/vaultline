@@ -1,0 +1,110 @@
+{
+  "application": "shop",
+  "exists": true,
+  "exit_code": 0,
+  "operations": [
+    {
+      "attempt": 1,
+      "category": null,
+      "duration_ms": 570,
+      "ended_at": "2026-12-25T15:00:35.399Z",
+      "exit_code": 0,
+      "imported": false,
+      "kind": "restore-preview",
+      "level_reached": null,
+      "message": null,
+      "op": "20261225T150034.828Z-2520-afc7",
+      "policy": "default",
+      "reasons": [
+        "overwrite: never"
+      ],
+      "snapshot_ids": [
+        "shop-1798210826-1e2315b8"
+      ],
+      "started_at": "2026-12-25T15:00:34.828Z",
+      "status": "success"
+    },
+    {
+      "attempt": 1,
+      "category": "credentials",
+      "duration_ms": 1083,
+      "ended_at": "2026-12-25T15:00:31.421Z",
+      "exit_code": 6,
+      "imported": false,
+      "kind": "backup",
+      "level_reached": null,
+      "message": "the repository password was rejected — check its source (application.storage.password_env, _credential, _file or _command)",
+      "op": "20261225T150030.337Z-2380-b044",
+      "policy": "default",
+      "reasons": [],
+      "snapshot_ids": [],
+      "started_at": "2026-12-25T15:00:30.337Z",
+      "status": "failed"
+    },
+    {
+      "attempt": 1,
+      "category": null,
+      "duration_ms": 766,
+      "ended_at": "2026-12-25T15:00:30.085Z",
+      "exit_code": 0,
+      "imported": false,
+      "kind": "verify",
+      "level_reached": 3,
+      "message": null,
+      "op": "20261225T150029.318Z-14844-2ade",
+      "policy": "default",
+      "reasons": [],
+      "snapshot_ids": [
+        "shop-1798210826-1e2315b8"
+      ],
+      "started_at": "2026-12-25T15:00:29.318Z",
+      "status": "success"
+    },
+    {
+      "attempt": 1,
+      "category": null,
+      "duration_ms": 2613,
+      "ended_at": "2026-12-25T15:00:29.063Z",
+      "exit_code": 0,
+      "imported": false,
+      "kind": "backup",
+      "level_reached": 2,
+      "message": null,
+      "op": "20261225T150026.450Z-31940-1f19",
+      "policy": "default",
+      "reasons": [],
+      "snapshot_ids": [
+        "shop-1798210826-1e2315b8"
+      ],
+      "started_at": "2026-12-25T15:00:26.450Z",
+      "status": "success"
+    },
+    {
+      "attempt": 1,
+      "category": null,
+      "duration_ms": 5882,
+      "ended_at": "2026-12-25T15:00:12.879Z",
+      "exit_code": 0,
+      "imported": false,
+      "kind": "backup",
+      "level_reached": 2,
+      "message": null,
+      "op": "20261225T150006.996Z-27044-69a6",
+      "policy": "default",
+      "reasons": [],
+      "snapshot_ids": [
+        "shop-1798210807-0c6b40ac"
+      ],
+      "started_at": "2026-12-25T15:00:06.996Z",
+      "status": "success"
+    }
+  ],
+  "outcome": "success",
+  "problems": [],
+  "schema": "vaultline.history/1",
+  "skipped": {
+    "malformed": 0,
+    "newer_schema": 0,
+    "torn_tail": false
+  }
+}

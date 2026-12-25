@@ -1,0 +1,81 @@
+{
+  "exit_code": 0,
+  "outcome": "success",
+  "schema": "vaultline.backup-list/1",
+  "snapshots": [
+    {
+      "application": "shop",
+      "configuration_metadata": {
+        "note": "full capture declared — every declared source, database, and volume captured"
+      },
+      "database_metadata": [],
+      "engine_snapshot": {
+        "engine": "restic",
+        "snapshot_id": "c0dbe75c5175d1c28937c89c76af1a531ace90df4036681bcaafe4b53a634a99"
+      },
+      "id": "shop-1798210807-0c6b40ac",
+      "integrity": {
+        "engine_verified": true,
+        "highest_verified_level": "L2",
+        "verified_at": "2026-12-25T15:00:12.875299700Z"
+      },
+      "policy": "default",
+      "restore_metadata": {
+        "reconstructs": [
+          "uploads",
+          "database"
+        ]
+      },
+      "source_manifest": {
+        "entries": [
+          {
+            "kind": "files",
+            "name": "uploads"
+          },
+          {
+            "kind": "files",
+            "name": "database"
+          }
+        ]
+      },
+      "timestamp": "2026-12-25T15:00:12.875299700Z"
+    },
+    {
+      "application": "shop",
+      "configuration_metadata": {
+        "note": "full capture declared — every declared source, database, and volume captured"
+      },
+      "database_metadata": [],
+      "engine_snapshot": {
+        "engine": "restic",
+        "snapshot_id": "5565a9f89e80d54bf91eea8c2c3bff0fc0cb832086c6992716170f10c54553a2"
+      },
+      "id": "shop-1798210826-1e2315b8",
+      "integrity": {
+        "engine_verified": true,
+        "highest_verified_level": "L3",
+        "verified_at": "2026-12-25T15:00:30.082251500Z"
+      },
+      "policy": "default",
+      "restore_metadata": {
+        "reconstructs": [
+          "uploads",
+          "database"
+        ]
+      },
+      "source_manifest": {
+        "entries": [
+          {
+            "kind": "files",
+            "name": "uploads"
+          },
+          {
+            "kind": "files",
+            "name": "database"
+          }
+        ]
+      },
+      "timestamp": "2026-12-25T15:00:29.058959900Z"
+    }
+  ]
+}
