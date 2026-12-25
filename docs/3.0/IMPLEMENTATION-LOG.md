@@ -49,7 +49,14 @@ result that was not observed.
   `cargo deny` (advisories, bans, licenses, sources ok), workflow
   validation (3 files OK), `git diff --check`, links 0 broken; tests
   446 passed, 1 failed (`malicious_symlink_does_not_escape`, needs the
-  symlink privilege), 20 ignored.
+  symlink privilege), 20 ignored. `scripts/release.ps1`: bundle built,
+  `vaultline 3.0.0`, template round trip valid.
+- **CI run 51724516920** (`147b9c9`): Linux restic 0.17.1, 0.18.1 and
+  0.20.0 477/0/0 each (the upgrade test and
+  `a_second_backup_has_the_first_as_its_parent` included); Windows
+  447/0/20; the 0.16.4 refusal 1/0/0; supply chain and workflow
+  validation green; dashboard Trivy gate and smoke OK under Docker and
+  Podman.
 
 ### 2026-12-25 — Phase 8: security review, upgrade test, docs set
 
