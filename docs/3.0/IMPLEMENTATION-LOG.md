@@ -82,6 +82,11 @@ result that was not observed.
   19 ignored. clippy and fmt clean. Docs: `docs/restore.md` (new),
   cli.md, history-format.md, limitations.md, security.md,
   migration-3.0.md §7, policies.md, testing.md, index.md, CHANGELOG.
+- **CI** (run 51700459221, commit `0445320`, all 6 checks green): Linux
+  restic 0.17.1, 0.18.1 and 0.20.0: 436 passed, 0 failed, 0 ignored
+  each; Windows: 411 passed, 0 failed, 19 ignored; the 0.16.4 refusal
+  job: 1 passed. The selective restore (restic `--include`) and the
+  `if-newer` time comparison passed on both platforms.
 - **Open:** Docker-volume and server-database steps are not in the plan;
   a race between the last check and the write is possible (documented);
   an SFTP repository on the same host is not detected.
