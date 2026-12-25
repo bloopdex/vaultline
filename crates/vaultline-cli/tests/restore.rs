@@ -2340,7 +2340,10 @@ fn restores_keep_the_recorded_owner_and_directory_modes() {
         let ro = find_dir(root, "read-only").expect("read-only restored");
         let mode = std::fs::metadata(&ro).expect("ro").mode() & 0o7777;
         assert_eq!(mode, 0o555, "{} mode", ro.display());
-        assert_eq!(std::fs::read_to_string(ro.join("inside.txt")).expect("inside"), "inside");
+        assert_eq!(
+            std::fs::read_to_string(ro.join("inside.txt")).expect("inside"),
+            "inside"
+        );
         // Let the temporary directory be removed.
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     };
