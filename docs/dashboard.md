@@ -110,9 +110,11 @@ The settings, as environment variables (`-e NAME=value`):
 | `VAULTLINE_DASHBOARD_HOSTS` | `localhost 127.0.0.1` | the host names it answers for (space-separated); any other Host header gets 421 |
 | `VAULTLINE_API_URL` | `http://127.0.0.1:8737` | where `vaultline serve` is, scheme, host and port only (no path) |
 
-The image runs as an unprivileged user (uid 101) and works with a
-read-only root filesystem: nginx writes only to `/tmp`. Its base image is
-pinned by digest. Every page sets `Content-Security-Policy: default-src
+The image runs nginx as Alpine's unprivileged `nginx` user and works
+with a read-only root filesystem: nginx writes only to `/tmp`. Its base
+image (Alpine) is pinned by digest, and its packages are upgraded when
+the image is built, so each release carries the fixes published by
+then; a fixable critical or high finding fails the build. Every page sets `Content-Security-Policy: default-src
 'self'` (no inline script), `X-Frame-Options: DENY`, `Referrer-Policy:
 no-referrer` and `X-Content-Type-Options: nosniff`. The page renders
 server data as text only, never as HTML.

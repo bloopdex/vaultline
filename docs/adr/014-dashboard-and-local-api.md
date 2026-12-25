@@ -146,6 +146,12 @@ REST API, no remote management platform and no multi-user service.
   Vaultline and need the configuration's secrets) and, on unix, their
   own process group, so a terminal Ctrl-C reaches them once, through
   `serve`.
+- The base is `alpine` pinned by digest, with `apk upgrade` and
+  Alpine's `nginx` package at build time, instead of
+  `nginxinc/nginx-unprivileged` (point 8): the pinned nginx image's
+  last build had 39 fixable critical and high findings that Alpine had
+  already fixed, and the Trivy gate refused it. nginx runs as the
+  package's `nginx` user.
 - The image renders its nginx server block into `/tmp` at start, so a
   read-only root works. Trivy is installed as a pinned,
   checksum-verified binary rather than through its GitHub Action.

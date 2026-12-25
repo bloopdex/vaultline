@@ -38,9 +38,13 @@ result that was not observed.
   process group on unix) and `cancel_on(flag)`.
 - **The image** (`dashboard/`): static HTML/CSS/JS (text-only rendering,
   token in `sessionStorage`, API-major banner) on
-  `nginxinc/nginx-unprivileged:1.30.6-alpine` pinned by index digest
-  `sha256:f5116ed4…cdf03`, uid 101, read-only root possible, strict
-  CSP, 421 outside `VAULTLINE_DASHBOARD_HOSTS`.
+  `alpine:3.25.1` pinned by digest (`sha256:deacde40…9dc2e`) with
+  `apk upgrade` and Alpine's nginx at build time, run as the `nginx`
+  user, read-only root possible, strict CSP, 421 outside
+  `VAULTLINE_DASHBOARD_HOSTS`. The first base,
+  `nginxinc/nginx-unprivileged:1.30.6-alpine` (last built 2026-10-19),
+  failed the Trivy gate in CI run 51712710994: 39 fixable findings
+  (5 critical, 34 high: nginx, busybox, brotli and others).
 - **CI:** job `dashboard` builds the image, scans it with Trivy 0.77.0
   (pinned binary, sha256-verified), and runs
   `scripts/ci-dashboard-smoke.sh` under Docker and Podman. The release

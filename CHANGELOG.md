@@ -123,9 +123,10 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   Operations: backup, verify, restore preview, restore, cancel. Config
   writes are off unless `--allow-config-write`, then limited to
   retention, schedules and verification. The optional image
-  `ghcr.io/bloopdex/vaultline-dashboard` is static files on unprivileged
-  nginx, pinned by digest, Trivy-scanned and smoke-tested under Docker
-  and Podman.
+  `ghcr.io/bloopdex/vaultline-dashboard` is static files on nginx run
+  as an unprivileged user, on a digest-pinned Alpine base whose packages
+  are upgraded at build time, Trivy-scanned and smoke-tested under
+  Docker and Podman.
 - **Credential sources** ([docs/credentials.md](docs/credentials.md)).
   Every secret (the repository password, S3 keys, the FTP password,
   database URLs) takes exactly one of `<name>_env`, `<name>_credential`
