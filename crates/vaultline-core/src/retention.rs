@@ -36,6 +36,9 @@ pub enum RetentionAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetentionDecision {
     pub snapshot_id: String,
+    /// The policy whose rules decided (the snapshot's own policy).
+    #[serde(default)]
+    pub policy: String,
     pub timestamp: DateTime<Utc>,
     pub action: RetentionAction,
     /// Every rule that kept the snapshot, or the single reason it matched
@@ -83,6 +86,7 @@ pub fn plan_by_policy(
     for s in snapshots.iter().filter(|s| !names.contains(&s.policy)) {
         decisions.push(RetentionDecision {
             snapshot_id: s.id.clone(),
+            policy: s.policy.clone(),
             timestamp: s.timestamp,
             action: RetentionAction::Keep,
             reasons: vec![format!(
@@ -211,6 +215,7 @@ pub fn plan(snapshots: &[BackupSnapshot], policy: &RetentionPolicy) -> Vec<Reten
             };
             RetentionDecision {
                 snapshot_id: snapshot.id.clone(),
+                policy: snapshot.policy.clone(),
                 timestamp: snapshot.timestamp,
                 action,
                 reasons: snapshot_reasons,

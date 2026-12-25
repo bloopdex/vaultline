@@ -295,6 +295,28 @@ impl Restic {
         Ok(output.stdout)
     }
 
+    /// The whole snapshot listing (`ls --json`, without a lock): the
+    /// snapshot line, then one line per node, parents before children.
+    pub fn ls(
+        &self,
+        snapshot_id: &str,
+        repo: &str,
+        password: &str,
+        extra_envs: &[(String, String)],
+        opts: &[String],
+    ) -> Result<Vec<Value>> {
+        let output = self.run(
+            &["--no-lock", "--json", "ls"],
+            &[snapshot_id.to_string()],
+            repo,
+            password,
+            extra_envs,
+            opts,
+        )?;
+        self.ensure_success(&output)?;
+        Ok(parse_json_lines(&output.stdout))
+    }
+
     /// The listing fallback (probe §5): walk the snapshot tree for the one
     /// path ending in `/.vaultline/manifest.json`. Costs a full tree walk,
     /// so only `state rebuild` uses it, when the tag is missing or stale.
@@ -306,17 +328,9 @@ impl Restic {
         extra_envs: &[(String, String)],
         opts: &[String],
     ) -> Result<Option<String>> {
-        let output = self.run(
-            &["--no-lock", "--json", "ls"],
-            &[snapshot_id.to_string()],
-            repo,
-            password,
-            extra_envs,
-            opts,
-        )?;
-        self.ensure_success(&output)?;
         let suffix = format!("/{}", vaultline_core::manifest::MANIFEST_RELATIVE_PATH);
-        Ok(parse_json_lines(&output.stdout)
+        Ok(self
+            .ls(snapshot_id, repo, password, extra_envs, opts)?
             .into_iter()
             .find_map(|line| {
                 let path = line.get("path")?.as_str()?;

@@ -476,6 +476,27 @@ pub struct RetentionPolicy {
 }
 
 impl RetentionPolicy {
+    /// The rules in words, e.g. `keep_last 3, keep_daily 7` (`keeps
+    /// nothing` when none is set).
+    pub fn describe(&self) -> String {
+        let rules: Vec<String> = [
+            ("keep_last", self.keep_last),
+            ("keep_daily", self.keep_daily),
+            ("keep_weekly", self.keep_weekly),
+            ("keep_monthly", self.keep_monthly),
+            ("keep_yearly", self.keep_yearly),
+        ]
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(rule, n)| format!("{rule} {n}"))
+        .collect();
+        if rules.is_empty() {
+            "keeps nothing".into()
+        } else {
+            rules.join(", ")
+        }
+    }
+
     pub fn keeps_anything(&self) -> bool {
         self.keep_last + self.keep_daily + self.keep_weekly + self.keep_monthly + self.keep_yearly
             > 0

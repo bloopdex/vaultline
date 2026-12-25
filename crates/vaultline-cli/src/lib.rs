@@ -13,6 +13,7 @@ pub mod migrate;
 pub mod ops;
 pub mod output;
 pub mod process;
+pub mod promote;
 pub mod prune;
 pub mod rebuild;
 pub mod restore;

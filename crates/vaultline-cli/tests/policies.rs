@@ -228,6 +228,12 @@ fn prune_plans_each_policy_and_apply_forgets_exactly_the_preview() {
             .expect("reason")
             .starts_with("policy ")
     );
+    // Each decision names its policy, and the preview names the rules.
+    for decision in preview["plan"].as_array().expect("plan") {
+        let policy = decision["policy"].as_str().expect("policy");
+        assert!(policy == "nightly" || policy == "hourly", "{decision}");
+    }
+    assert_eq!(preview["policies"].as_array().expect("policies").len(), 2);
 
     let applied = f.json(&["backup", "prune", "--apply"], 0);
     assert_eq!(applied["applied"], true);
@@ -245,6 +251,33 @@ fn prune_plans_each_policy_and_apply_forgets_exactly_the_preview() {
         forgotten, expected,
         "apply forgot exactly the previewed set"
     );
+    // The history records both sides: the preview's set equals the apply's.
+    let history = std::fs::read_to_string(
+        f.dir
+            .path()
+            .join("state")
+            .join("history")
+            .join("shop.jsonl"),
+    )
+    .expect("history");
+    let ids_of = |kind: &str| -> Vec<String> {
+        let line = history
+            .lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|l| l["event"] == "finished" && l["kind"] == kind)
+            .unwrap_or_else(|| panic!("a finished {kind}"));
+        let mut ids: Vec<String> = line["snapshot_ids"]
+            .as_array()
+            .expect("snapshot_ids")
+            .iter()
+            .map(|v| v.as_str().expect("id").to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids_of("prune-preview"), expected);
+    assert_eq!(ids_of("prune"), expected);
     assert_eq!(f.tagged("vl-policy=nightly").len(), 1);
     assert_eq!(f.tagged("vl-policy=hourly").len(), 2);
 }

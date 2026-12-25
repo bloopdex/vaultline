@@ -57,8 +57,8 @@ pub fn run_prune(args: BackupPruneArgs) -> Result<()> {
     let state_dir = state_dir()?;
     let lock = state_lock(&state_dir)?;
     let kind = if args.apply { "prune" } else { "prune-preview" };
-    crate::history::recorded(&lock, &state_dir, &app, kind, None, |_| {
-        prune(&args, &app, &state_dir)
+    crate::history::recorded(&lock, &state_dir, &app, kind, None, |finish| {
+        prune(&args, &app, &state_dir, finish)
     })
 }
 
@@ -67,6 +67,7 @@ fn prune(
     args: &BackupPruneArgs,
     app: &vaultline_core::model::Application,
     state_dir: &std::path::Path,
+    finish: &mut vaultline_core::history::Finish,
 ) -> Result<()> {
     let state_path = state_dir.join("state.json");
     let state = State::load(&state_path)?;
@@ -119,6 +120,23 @@ fn prune(
         .count();
     let kept_count = decisions.len() - forget_count;
     let missing_ids: Vec<&str> = missing.iter().map(|s| s.id.as_str()).collect();
+    // The history holds what the preview would forget and what the apply
+    // forgot, so the two can be compared (ADR-005).
+    finish.snapshot_ids = decisions
+        .iter()
+        .filter(|d| d.action == RetentionAction::Forget)
+        .map(|d| d.snapshot_id.clone())
+        .chain(missing_ids.iter().map(|id| id.to_string()))
+        .collect();
+    finish.counts.insert("kept".into(), kept_count as u64);
+    finish.counts.insert("forget".into(), forget_count as u64);
+    finish.counts.insert("gone".into(), missing.len() as u64);
+    let rules: Vec<serde_json::Value> = app
+        .policy_names()
+        .iter()
+        .filter_map(|name| app.policy_view(name))
+        .map(|view| serde_json::json!({"policy": view.policy, "rules": view.retention.describe()}))
+        .collect();
 
     // Printed once the outcome is known: `"applied": true` used to appear
     // before anything was applied, even when the apply then failed.
@@ -127,9 +145,17 @@ fn prune(
         "kept": kept_count,
         "to_forget": forget_count,
         "missing": missing_ids,
+        "policies": rules,
         "applied": false,
     });
     if !args.json {
+        for rule in &rules {
+            println!(
+                "policy {}: {}",
+                rule["policy"].as_str().unwrap_or_default(),
+                rule["rules"].as_str().unwrap_or_default()
+            );
+        }
         for snapshot in &missing {
             println!(
                 "GONE\t{}\t{}\tthe engine no longer holds this snapshot (forgotten outside Vaultline, or lost); it holds no retention slot",
@@ -140,9 +166,10 @@ fn prune(
         for decision in &decisions {
             let verb = if decision.is_kept() { "KEEP" } else { "FORGET" };
             println!(
-                "{verb}\t{}\t{}\t{}",
+                "{verb}\t{}\t{}\t{}\t{}",
                 decision.snapshot_id,
                 decision.timestamp.to_rfc3339(),
+                decision.policy,
                 decision.reasons.join("; "),
             );
         }

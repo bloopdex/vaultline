@@ -9,10 +9,11 @@
 //!    through their engine's restore tool, volumes copied, health checks
 //!    polled.
 //!
-//! Safety by default: `--dry-run` plans without writing; promotion never
-//! overwrites an existing file (a collision is an error naming the file);
-//! the default target is `./vaultline-restore`, never the live paths
-//! unless the procedure declares them.
+//! Safety by default: `--preview` plans without writing; the restore
+//! computes the same plan ([`crate::promote`]) and refuses while any
+//! destination file already exists, unless `--overwrite` (with `--yes`)
+//! says otherwise; the default target is `./vaultline-restore`, never the
+//! live paths unless the procedure declares them.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -27,11 +28,14 @@ use tracing::{info, warn};
 
 use vaultline_core::config;
 use vaultline_core::error::{ErrorKind, Result, VaultlineError};
+use vaultline_core::history::Finish;
 use vaultline_core::model::{
     Application, BackupSnapshot, Database, DatabaseConnection, DatabaseType, RestoreStep,
     SourceKind,
 };
 use vaultline_core::state::State;
+
+use crate::promote::{self, Action, Change, Overwrite, Unit};
 
 use crate::backup::{repo_url, resolve_password, restic_storage_opts, storage_envs};
 use crate::engine::Restic;
@@ -60,9 +64,31 @@ pub struct RestoreArgs {
     #[arg(long, default_value = "vaultline-restore")]
     pub target: PathBuf,
 
-    /// Plan only: print what each step will do, write nothing.
+    /// Preview only: print the plan (what each step will create,
+    /// overwrite, skip or refuse at its destination) and write nothing.
+    /// `--dry-run` is the 2.x name.
+    #[arg(long, visible_alias = "dry-run")]
+    pub preview: bool,
+
+    /// A destination file that already exists: `never` refuses the
+    /// restore (the default), `if-newer` replaces it when the snapshot's
+    /// copy is newer, `always` replaces it. Database files are never
+    /// overwritten.
+    #[arg(long, value_enum, default_value_t = Overwrite::Never)]
+    pub overwrite: Overwrite,
+
+    /// Confirm the overwrites the plan shows (required when there are any).
     #[arg(long)]
-    pub dry_run: bool,
+    pub yes: bool,
+
+    /// Run only the restore steps for this source, volume or database.
+    #[arg(long)]
+    pub source: Option<String>,
+
+    /// With --source: only this path inside the source (relative to it;
+    /// repeatable).
+    #[arg(long, value_parser = promote::parse_include)]
+    pub include: Vec<String>,
 
     /// After restoring, run the definition's checks: SQLite databases get
     /// integrity_check + row counts, health endpoints are polled (they
@@ -388,7 +414,7 @@ pub fn copy_tree_into(src: &Path, dst: &Path) -> Result<u64> {
 /// file and directory links and may refuse both without privileges —
 /// the refusal is the point: a host that cannot honor links fails
 /// loudly, never silently follows them).
-fn create_symlink(target: &Path, link: &Path, is_dir: bool) -> std::io::Result<()> {
+pub(crate) fn create_symlink(target: &Path, link: &Path, is_dir: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         // Unix symlinks carry no file/directory distinction — the
@@ -670,7 +696,7 @@ fn run_engine_recovery(app: &Application, args: &RestoreArgs) -> Result<()> {
         }
     };
 
-    if args.dry_run {
+    if args.preview {
         println!(
             "raw recovery plan: engine snapshot {engine_id} → {} (the whole snapshot; the procedure-driven restore needs the state record)",
             args.target.display()
@@ -751,12 +777,36 @@ fn run_engine_recovery(app: &Application, args: &RestoreArgs) -> Result<()> {
 }
 
 pub fn run_restore(args: RestoreArgs) -> Result<()> {
-    let app = config::load(&args.config)?;
+    let full = config::load(&args.config)?;
+    let usage = |message: String| VaultlineError::new(ErrorKind::Config, message);
     if args.from_engine {
-        return run_engine_recovery(&app, &args);
+        if args.source.is_some() || !args.include.is_empty() || args.overwrite != Overwrite::Never {
+            return Err(usage(
+                "--from-engine restores the whole snapshot without the procedure: --source, --include and --overwrite do not apply".into(),
+            ));
+        }
+        return run_engine_recovery(&full, &args);
     }
-    let state = State::load(&crate::backup::state_dir()?.join("state.json"))?;
-    let (snapshot, app) = select_for(&state, &app, &args.snapshot, args.policy.as_deref())?;
+    if !args.include.is_empty() && args.source.is_none() {
+        return Err(usage(
+            "--include needs --source (the source its paths are inside)".into(),
+        ));
+    }
+    if let Some(name) = &args.source {
+        let named: Vec<&str> = full.restore.steps.iter().filter_map(step_name).collect();
+        if !named.contains(&name.as_str()) {
+            return Err(usage(format!(
+                "--source {name}: no restore step restores it (the steps restore: {})",
+                named.join(", ")
+            )));
+        }
+    }
+    let state_dir = crate::backup::state_dir()?;
+    let forbidden = forbidden_places(&full, &state_dir)?;
+    check_target(&args.target, &full, &forbidden)?;
+
+    let state = State::load(&state_dir.join("state.json"))?;
+    let (snapshot, app) = select_for(&state, &full, &args.snapshot, args.policy.as_deref())?;
     let snapshot = &snapshot;
     // The cross-platform path map: configuration entries first, CLI
     // entries appended (ties go to the later entry — the CLI).
@@ -767,57 +817,357 @@ pub fn run_restore(args: RestoreArgs) -> Result<()> {
         .map(|entry| (entry.from.clone(), entry.to.clone()))
         .collect();
     path_map.extend(args.path_map.iter().cloned());
-    let plan = plan_steps(&app, snapshot, &path_map)?;
-
-    if args.dry_run {
-        if args.json {
-            crate::output::json(serde_json::json!({
-                "application": app.name,
-                "snapshot": snapshot.id,
-                "steps": plan,
-            }));
-        } else {
-            println!(
-                "restore plan for snapshot {} ({}):",
-                snapshot.id, snapshot.engine_snapshot.snapshot_id
-            );
-            for step in &plan {
-                println!("  {}: {}", step.kind, step.detail);
-            }
-            println!("(--dry-run: nothing was written)");
-        }
-        return Ok(());
+    let steps = plan_steps(&app, snapshot, &path_map)?;
+    let units = promotion_units(&app, snapshot, &path_map, args.source.as_deref())?;
+    for unit in &units {
+        check_destination(&unit.dest, &forbidden)?;
     }
 
-    let state_dir = crate::backup::state_dir()?;
     let lock = crate::backup::state_lock(&state_dir)?;
-    crate::history::recorded(
-        &lock,
-        &state_dir,
-        &app,
-        "restore",
-        Some(&app.policy),
-        |finish| {
-            finish.snapshot_ids.push(snapshot.id.clone());
-            restore_into(&args, &app, snapshot, &path_map)
-        },
-    )
+    let kind = if args.preview {
+        "restore-preview"
+    } else {
+        "restore"
+    };
+    let job = Job {
+        args: &args,
+        app: &app,
+        snapshot,
+        path_map: &path_map,
+        steps: &steps,
+        units: &units,
+        forbidden: &forbidden,
+    };
+    crate::history::recorded(&lock, &state_dir, &app, kind, Some(&app.policy), |finish| {
+        finish.snapshot_ids.push(snapshot.id.clone());
+        restore_into(&job, finish)
+    })
 }
 
-/// The restore proper, under the state lock.
-fn restore_into(
-    args: &RestoreArgs,
+/// The application, source, volume or database a restore step restores.
+fn step_name(step: &RestoreStep) -> Option<&str> {
+    match step {
+        RestoreStep::RestoreFiles { source, .. } => Some(source),
+        RestoreStep::RestoreDatabase { database, .. } => Some(database),
+        RestoreStep::RestoreVolume { volume } => Some(volume),
+        RestoreStep::WaitHealthy { .. } => None,
+    }
+}
+
+/// Every step without `--source`; with it, only the steps restoring it
+/// (a health wait belongs to the whole procedure, so it is skipped).
+fn step_selected(step: &RestoreStep, source: Option<&str>) -> bool {
+    source.is_none_or(|name| step_name(step) == Some(name))
+}
+
+/// Places no restore may write into, with their names.
+fn forbidden_places(app: &Application, state_dir: &Path) -> Result<Vec<(PathBuf, &'static str)>> {
+    let mut places = vec![(state_dir.to_path_buf(), "state directory")];
+    // shortcut: only a local repository is known by path; an SFTP
+    // repository on this host is not detected.
+    if matches!(
+        app.storage.kind,
+        vaultline_core::model::StorageKind::Local { .. }
+    ) {
+        places.push((PathBuf::from(repo_url(app)?), "repository"));
+    }
+    Ok(places)
+}
+
+fn refuse(message: String) -> VaultlineError {
+    VaultlineError::new(ErrorKind::Config, message)
+}
+
+/// The staging target: not the root, the state directory, the repository,
+/// or inside a backed-up source (the next backup would capture it).
+fn check_target(target: &Path, app: &Application, forbidden: &[(PathBuf, &str)]) -> Result<()> {
+    check_destination(target, forbidden).map_err(|e| {
+        refuse(
+            e.message
+                .replacen("the restore destination", "the restore target", 1),
+        )
+    })?;
+    for source in &app.sources {
+        if let SourceKind::Files(files) = &source.kind {
+            for path in &files.paths {
+                if promote::inside(target, Path::new(path)) {
+                    return Err(refuse(format!(
+                        "the restore target {} is inside the backed-up source \"{}\" ({path}); choose a target outside it",
+                        target.display(),
+                        source.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A procedure destination: not the filesystem root, the state directory
+/// or the repository.
+fn check_destination(dest: &Path, forbidden: &[(PathBuf, &str)]) -> Result<()> {
+    if promote::normalize(dest).parent().is_none() {
+        return Err(refuse(format!(
+            "the restore destination {} is the filesystem root; restore into a directory",
+            dest.display()
+        )));
+    }
+    for (place, what) in forbidden {
+        if promote::inside(dest, place) {
+            return Err(refuse(format!(
+                "the restore destination {} is inside the {what} ({})",
+                dest.display(),
+                place.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The snapshot path and the (live restore) destination of every
+/// promotion the selected steps make: file sources, host-directory
+/// volumes, and SQLite files (written by their step, planned here so the
+/// preview shows them). Docker volumes and server databases restore
+/// through their tools and are not in the plan.
+fn promotion_units(
     app: &Application,
     snapshot: &BackupSnapshot,
     path_map: &[(String, String)],
-) -> Result<()> {
+    source: Option<&str>,
+) -> Result<Vec<Unit>> {
+    let root_of = |host_path: &str| {
+        let path = snapshot_path_of(host_path);
+        match path.trim_end_matches('/') {
+            "" => "/".to_string(),
+            trimmed => trimmed.to_string(),
+        }
+    };
+    let mut units = Vec::new();
+    for (step, s) in app.restore.steps.iter().enumerate() {
+        if !step_selected(s, source) {
+            continue;
+        }
+        match s {
+            RestoreStep::RestoreFiles { source, target } => {
+                let dest = PathBuf::from(apply_path_map(target, path_map));
+                for path in file_source_paths(app, source)? {
+                    units.push(Unit {
+                        step,
+                        root: root_of(&path),
+                        dest: dest.clone(),
+                        exact: false,
+                    });
+                }
+            }
+            RestoreStep::RestoreVolume { volume } => {
+                let (source_form, from_docker) = volume_source(snapshot, volume)?;
+                if !from_docker {
+                    units.push(Unit {
+                        step,
+                        root: root_of(&source_form),
+                        dest: PathBuf::from(apply_path_map(volume, path_map)),
+                        exact: false,
+                    });
+                }
+            }
+            RestoreStep::RestoreDatabase {
+                database,
+                target_database: Some(target),
+            } => {
+                let sqlite = app
+                    .databases
+                    .iter()
+                    .any(|d| d.name == *database && d.kind == DatabaseType::Sqlite);
+                let recorded = snapshot
+                    .database_metadata
+                    .iter()
+                    .find(|m| m.name == *database)
+                    .and_then(|m| m.snapshot_path.clone());
+                if let (true, Some(root)) = (sqlite, recorded) {
+                    units.push(Unit {
+                        step,
+                        root,
+                        dest: PathBuf::from(apply_path_map(target, path_map)),
+                        exact: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(units)
+}
+
+/// The paths restic stages for a selective restore of file sources: only
+/// what the plan promotes. Anything else stages the whole snapshot.
+fn restic_includes(
+    app: &Application,
+    source: Option<&str>,
+    units: &[Unit],
+    include: &[String],
+) -> Vec<String> {
+    let Some(source) = source else {
+        return Vec::new();
+    };
+    let files_only = app
+        .restore
+        .steps
+        .iter()
+        .filter(|s| step_selected(s, Some(source)))
+        .all(|s| matches!(s, RestoreStep::RestoreFiles { .. }));
+    if !files_only {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for unit in units {
+        if include.is_empty() {
+            paths.push(unit.root.clone());
+        }
+        for path in include {
+            paths.push(format!("{}/{path}", unit.root.trim_end_matches('/')));
+        }
+    }
+    // restic reads --include as a pattern: a path with pattern characters
+    // stages the whole snapshot instead (the plan still selects).
+    if paths.iter().any(|p| p.contains(['*', '?', '[', '\\'])) {
+        return Vec::new();
+    }
+    // restic matches Windows patterns in `\C\Users\...` form (verified
+    // against 0.20.0: the `/C/...` form matches nothing).
+    if cfg!(windows) {
+        paths = paths.into_iter().map(|p| p.replace('/', "\\")).collect();
+    }
+    paths
+}
+
+/// Everything one restore (or preview) works from.
+struct Job<'a> {
+    args: &'a RestoreArgs,
+    app: &'a Application,
+    snapshot: &'a BackupSnapshot,
+    path_map: &'a [(String, String)],
+    steps: &'a [PlannedStep],
+    units: &'a [Unit],
+    forbidden: &'a [(PathBuf, &'static str)],
+}
+
+/// The plan's promotions, for [`execute_steps`].
+struct Promotion<'a> {
+    changes: &'a [Change],
+    source: Option<&'a str>,
+    policy: Overwrite,
+    forbidden: &'a [(PathBuf, &'static str)],
+}
+
+/// The restore (or the preview) proper, under the state lock.
+fn restore_into(job: &Job, finish: &mut Finish) -> Result<()> {
+    let Job {
+        args,
+        app,
+        snapshot,
+        path_map,
+        ..
+    } = *job;
     let restic = Restic::locate()?;
     let password = resolve_password(app)?;
     let repo = repo_url(app)?;
     let extra_envs = storage_envs(app)?;
     let storage_opts = restic_storage_opts(app)?;
-
     let started = Instant::now();
+
+    let listing = restic.ls(
+        &snapshot.engine_snapshot.snapshot_id,
+        &repo,
+        &password,
+        &extra_envs,
+        &storage_opts,
+    )?;
+    let changes = promote::plan(
+        &promote::nodes(&listing),
+        job.units,
+        &args.include,
+        args.overwrite,
+        job.forbidden,
+    )?;
+    let counts = promote::counts(&changes);
+    for (key, value) in [
+        ("create", counts.create),
+        ("overwrite", counts.overwrite),
+        ("skip", counts.skip),
+        ("conflict", counts.conflict),
+        ("bytes", counts.bytes),
+    ] {
+        finish.counts.insert(key.to_string(), value);
+    }
+    finish
+        .reasons
+        .push(format!("overwrite: {}", args.overwrite.as_str()));
+    if let Some(source) = &args.source {
+        finish.reasons.push(format!("source: {source}"));
+        finish
+            .reasons
+            .extend(args.include.iter().map(|path| format!("include: {path}")));
+    }
+    let conflicts: Vec<&Change> = changes
+        .iter()
+        .filter(|c| c.action == Action::Conflict)
+        .collect();
+    finish.reasons.extend(conflicts.iter().take(5).map(|c| {
+        format!(
+            "conflict: {}: {}",
+            c.path,
+            c.reason.as_deref().unwrap_or_default()
+        )
+    }));
+    let steps: Vec<&PlannedStep> = job
+        .steps
+        .iter()
+        .filter(|s| step_selected(&app.restore.steps[s.index], args.source.as_deref()))
+        .collect();
+    let mut doc = serde_json::json!({
+        "application": app.name,
+        "snapshot": snapshot.id,
+        "engine_snapshot": snapshot.engine_snapshot.snapshot_id,
+        "policy": app.policy,
+        "overwrite": args.overwrite,
+        "steps": steps,
+        "files": counts,
+        "changes": changes,
+    });
+
+    if args.preview {
+        if args.json {
+            crate::output::json(doc);
+        } else {
+            print_preview(snapshot, args.overwrite, &steps, &counts, &changes);
+        }
+        return Ok(());
+    }
+    if let Some(first) = conflicts.first() {
+        if args.json {
+            crate::output::json(doc);
+        }
+        return Err(VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "refusing to overwrite existing file {} during promotion ({}); {} conflict(s) in all, nothing was restored. List them with --preview, then move them aside, choose another target, or choose --overwrite",
+                first.path,
+                first.reason.as_deref().unwrap_or_default(),
+                conflicts.len()
+            ),
+        ));
+    }
+    if counts.overwrite > 0 && !args.yes {
+        if args.json {
+            crate::output::json(doc);
+        }
+        return Err(refuse(format!(
+            "the restore would overwrite {} existing file(s) (--overwrite {}); nothing was restored. Re-run with --yes to confirm, or list them with --preview",
+            counts.overwrite,
+            args.overwrite.as_str()
+        )));
+    }
+
     let stage_root = args.target.join(".vaultline").join(&snapshot.id);
     std::fs::create_dir_all(&stage_root).map_err(|e| {
         VaultlineError::with_source(
@@ -844,10 +1194,10 @@ fn restore_into(
     );
     let restored_root = _data_temp.path().to_path_buf();
 
-    // restic restore (the whole snapshot; promotion below is selective)
-    // A data error aborts here, before promotion: nothing partial is
-    // promoted into the destinations.
-    restic_restore(
+    // restic restore (the snapshot, or a selective restore's paths;
+    // promotion follows the plan). A data error aborts here, before
+    // promotion: nothing partial is promoted into the destinations.
+    restic_restore_including(
         &restic,
         &snapshot.engine_snapshot.snapshot_id,
         &repo,
@@ -855,40 +1205,60 @@ fn restore_into(
         &extra_envs,
         &storage_opts,
         &restored_root,
+        &restic_includes(app, args.source.as_deref(), job.units, &args.include),
     )?;
 
-    let (restored_files, restored_databases, restored_volumes) =
-        execute_steps(app, &restored_root, None, snapshot, path_map)
-            .map_err(|e| {
-            // The partial-restore guidance (ADR-007): promotion may have
-            // stopped part-way. The never-overwrite contract means a
-            // retry into this target would collide on what was already
-            // promoted — the operator must know.
-            VaultlineError::new(
-                ErrorKind::Operational,
-                format!(
-                    "{e} (the restore stopped part-way: earlier steps may have promoted content; vaultline never overwrites, so retry into a fresh target or remove the promoted content first)"
-                ),
-            )
-        })?;
+    let promotion = Promotion {
+        changes: &changes,
+        source: args.source.as_deref(),
+        policy: args.overwrite,
+        forbidden: job.forbidden,
+    };
+    let (restored_files, restored_databases, restored_volumes) = execute_steps(
+        app,
+        &restored_root,
+        None,
+        snapshot,
+        path_map,
+        Some(&promotion),
+    )
+    .map_err(|e| {
+        // The partial-restore guidance (ADR-007): promotion may have
+        // stopped part-way. The never-overwrite contract means a retry
+        // into this target would collide on what was already promoted —
+        // the operator must know.
+        VaultlineError::new(
+            ErrorKind::Operational,
+            format!(
+                "{e} (the restore stopped part-way: earlier steps may have promoted content; retry into a fresh target or remove the promoted content first)"
+            ),
+        )
+    })?;
 
     let duration_ms = started.elapsed().as_millis() as u64;
     metrics::emit_u64("restore_duration_ms", duration_ms);
     metrics::emit_u64("restore_rehearsals_run", 1);
 
     let mut summary = format!(
-        "restore complete: snapshot {} → {} ({} files, {} database(s), {} volume(s))",
+        "restore complete: snapshot {} → {} ({} files, {} database(s), {} volume(s); {} created, {} overwritten, {} skipped)",
         snapshot.id,
         args.target.display(),
         restored_files,
         restored_databases.len(),
         restored_volumes,
+        counts.create,
+        counts.overwrite,
+        counts.skip,
     );
 
     if args.verify {
         match run_restore_checks(app, &snapshot.id, &restored_databases) {
             Ok(notes) => {
                 summary.push_str(&format!("\nverification: {}", notes.join("; ")));
+                // L5: a restored SQLite copy passed its integrity check.
+                if restored_databases.iter().any(|(_, path)| path.is_some()) {
+                    finish.level_reached = Some(5);
+                }
             }
             Err(e) => {
                 metrics::emit_u64("restore_rehearsal_failures", 1);
@@ -909,21 +1279,68 @@ fn restore_into(
     }
 
     if args.json {
-        crate::output::json(serde_json::json!({
-            "application": app.name,
-            "snapshot": snapshot.id,
-            "files_restored": restored_files,
-            "databases_restored": restored_databases
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>(),
-            "volumes_restored": restored_volumes,
-            "duration_ms": duration_ms,
-        }));
+        doc["files_restored"] = restored_files.into();
+        doc["databases_restored"] = restored_databases
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+            .into();
+        doc["volumes_restored"] = restored_volumes.into();
+        doc["duration_ms"] = duration_ms.into();
+        doc["level_reached"] = finish.level_reached.into();
+        crate::output::json(doc);
     } else {
         println!("{summary}");
     }
     Ok(())
+}
+
+/// The preview's text form: the steps, the counts, then every conflict,
+/// overwrite and skip (the first 50 of each; `--json` lists all).
+fn print_preview(
+    snapshot: &BackupSnapshot,
+    overwrite: Overwrite,
+    steps: &[&PlannedStep],
+    counts: &promote::Counts,
+    changes: &[Change],
+) {
+    println!(
+        "restore preview for snapshot {} ({}), overwrite policy {}:",
+        snapshot.id,
+        snapshot.engine_snapshot.snapshot_id,
+        overwrite.as_str()
+    );
+    for step in steps {
+        println!("  {}: {}", step.kind, step.detail);
+    }
+    println!(
+        "files: {} to create, {} to overwrite, {} to skip, {} conflict(s); {} byte(s) to write",
+        counts.create, counts.overwrite, counts.skip, counts.conflict, counts.bytes
+    );
+    for (label, action) in [
+        (
+            "conflicts (the restore refuses while any remain)",
+            Action::Conflict,
+        ),
+        ("to overwrite (needs --yes)", Action::Overwrite),
+        ("skipped", Action::Skip),
+    ] {
+        let list: Vec<&Change> = changes.iter().filter(|c| c.action == action).collect();
+        if list.is_empty() {
+            continue;
+        }
+        println!("{label}:");
+        for change in list.iter().take(50) {
+            match &change.reason {
+                Some(reason) => println!("  {}: {reason}", change.path),
+                None => println!("  {}", change.path),
+            }
+        }
+        if list.len() > 50 {
+            println!("  … and {} more (--json lists them all)", list.len() - 50);
+        }
+    }
+    println!("(preview: nothing was written)");
 }
 
 /// Execute the definition's ordered restore procedure against a restored
@@ -1124,8 +1541,8 @@ fn execute_steps(
     rehearsal_root: Option<&Path>,
     snapshot: &BackupSnapshot,
     path_map: &[(String, String)],
+    promotion: Option<&Promotion>,
 ) -> Result<(u64, RestoredDatabases, u64)> {
-    let manifest = &snapshot.source_manifest;
     let remap_path = |target: &str| -> String {
         match rehearsal_root {
             None => apply_path_map(target, path_map),
@@ -1156,16 +1573,31 @@ fn execute_steps(
     let mut restored_databases: RestoredDatabases = Vec::new();
     let mut restored_volumes = 0u64;
 
-    for step in &app.restore.steps {
+    // The live restore promotes the plan's entries; a rehearsal copies
+    // into its fresh scratch root.
+    let promote_step = |index: usize| {
+        promotion.map(|p| promote::execute(p.changes, index, restored_root, p.policy, p.forbidden))
+    };
+    for (index, step) in app.restore.steps.iter().enumerate() {
+        if promotion.is_some_and(|p| !step_selected(step, p.source)) {
+            continue;
+        }
         match step {
             RestoreStep::RestoreFiles { source, target } => {
                 let source_paths = file_source_paths(app, source)?;
                 let target = remap_path(target);
-                let mut count = 0u64;
-                for path in source_paths {
-                    let in_snapshot = restored_root.join(trim_root(&snapshot_path_of(&path)));
-                    count += copy_tree_into(&in_snapshot, Path::new(&target))?;
-                }
+                let count = match promote_step(index) {
+                    Some(written) => written?,
+                    None => {
+                        let mut count = 0u64;
+                        for path in source_paths {
+                            let in_snapshot =
+                                restored_root.join(trim_root(&snapshot_path_of(&path)));
+                            count += copy_tree_into(&in_snapshot, Path::new(&target))?;
+                        }
+                        count
+                    }
+                };
                 info!(source, target, files = count, "restored files");
                 restored_files += count;
             }
@@ -1198,25 +1630,7 @@ fn execute_steps(
                 restored_databases.push((database.clone(), sqlite_target));
             }
             RestoreStep::RestoreVolume { volume } => {
-                // The bytes were captured at the path RECORDED in the
-                // snapshot's manifest (hosts differ). The destination need
-                // not exist yet: a fresh host has neither the docker volume
-                // nor the host directory, and asking docker to inspect a
-                // missing volume failed the restore before any copy (audit
-                // M9). Only snapshots recorded before the manifest path
-                // still need the restore host's resolution.
-                let recorded = manifest
-                    .entries
-                    .iter()
-                    .find(|entry| entry.name == *volume)
-                    .and_then(|entry| entry.path.clone());
-                let (source_form, from_docker) = match recorded {
-                    Some(path) => (path, is_docker_volume_name(volume)),
-                    None => {
-                        let resolved = crate::backup::resolve_volume_path(volume)?;
-                        (resolved.path.display().to_string(), resolved.from_docker)
-                    }
-                };
+                let (source_form, from_docker) = volume_source(snapshot, volume)?;
                 let in_snapshot = restored_root.join(trim_root(&snapshot_path_of(&source_form)));
                 // Docker volumes ALWAYS restore through a throwaway
                 // container (the reverse of the sidecar capture): the
@@ -1240,6 +1654,8 @@ fn execute_steps(
                         .and_then(|v| v.sidecar_image.as_deref())
                         .unwrap_or("alpine");
                     restore_docker_volume_through_container(volume, &in_snapshot, image)?
+                } else if let Some(written) = promote_step(index).filter(|_| !from_docker) {
+                    written?
                 } else {
                     // copy_tree_into creates a missing destination. A
                     // docker volume's mirror is its recorded mountpoint.
@@ -1257,6 +1673,29 @@ fn execute_steps(
         }
     }
     Ok((restored_files, restored_databases, restored_volumes))
+}
+
+/// Where a volume's bytes are in the snapshot, and whether it is a docker
+/// volume. The bytes were captured at the path RECORDED in the snapshot's
+/// manifest (hosts differ). The destination need not exist yet: a fresh
+/// host has neither the docker volume nor the host directory, and asking
+/// docker to inspect a missing volume failed the restore before any copy
+/// (audit M9). Only snapshots recorded before the manifest path still need
+/// the restore host's resolution.
+fn volume_source(snapshot: &BackupSnapshot, volume: &str) -> Result<(String, bool)> {
+    let recorded = snapshot
+        .source_manifest
+        .entries
+        .iter()
+        .find(|entry| entry.name == *volume)
+        .and_then(|entry| entry.path.clone());
+    Ok(match recorded {
+        Some(path) => (path, is_docker_volume_name(volume)),
+        None => {
+            let resolved = crate::backup::resolve_volume_path(volume)?;
+            (resolved.path.display().to_string(), resolved.from_docker)
+        }
+    })
 }
 
 /// Run the definition's app checks against a rehearsed (or restored)
@@ -1454,6 +1893,7 @@ fn run_rehearsal(
         Some(&run_dir),
         snapshot,
         &rehearsal_path_map,
+        None,
     )?;
 
     let mut notes = vec![format!(
@@ -1479,9 +1919,38 @@ fn restic_restore(
     opts: &[String],
     target: &Path,
 ) -> Result<()> {
+    restic_restore_including(
+        restic,
+        engine_snapshot_id,
+        repo,
+        password,
+        extra_envs,
+        opts,
+        target,
+        &[],
+    )
+}
+
+/// [`restic_restore`] of only the `includes` paths (none: everything).
+#[allow(clippy::too_many_arguments)]
+fn restic_restore_including(
+    restic: &Restic,
+    engine_snapshot_id: &str,
+    repo: &str,
+    password: &str,
+    extra_envs: &[(String, String)],
+    opts: &[String],
+    target: &Path,
+    includes: &[String],
+) -> Result<()> {
+    let mut values = vec![target.display().to_string()];
+    for path in includes {
+        values.push("--include".to_string());
+        values.push(path.clone());
+    }
     let output = restic.run(
         &["restore", engine_snapshot_id, "--target"],
-        &[target.display().to_string()],
+        &values,
         repo,
         password,
         extra_envs,
@@ -1777,7 +2246,7 @@ fn refuse_overwrite(path: &Path) -> VaultlineError {
 /// symlink included — in one step (no exists-then-copy gap) and never
 /// writes through a link. The setuid, setgid and sticky bits are dropped:
 /// a root restore must not mint privileged binaries from snapshot content.
-fn copy_file_new(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn copy_file_new(src: &Path, dst: &Path) -> Result<()> {
     let io = |what: &str, e: std::io::Error| {
         VaultlineError::with_source(
             ErrorKind::Io,

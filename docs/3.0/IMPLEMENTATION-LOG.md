@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 4 done (PR #17, `5d531ae`). Phase 5 (verification and health) in review on `feat/3.0-phase5`. Phase 6 (restore and retention) next.
+- **Phase:** 5 done (PR #18, `cadc63d`). Phase 6 (restore and retention) in review on `feat/3.0-phase6`. Phase 7 (CLI completeness, credentials, the dashboard) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,73 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 6: restore and retention
+
+- **The restore plan** (`vaultline-cli::promote`, new). From the
+  snapshot listing (`restic ls --json --no-lock`) and the selected
+  steps' units (file sources, host-directory volumes, SQLite files), it
+  decides one action per destination: create, overwrite, skip or
+  conflict.
+  - Conflicts, under every policy: an existing file under `never`; a
+    file/directory type clash; a symlink or non-directory on the way
+    inside the step's target; a destination inside the state directory
+    or a local repository; an existing database file.
+  - `--overwrite if-newer` compares the listing's mtime with the
+    destination's; `always` replaces. Devices, FIFOs and sockets are
+    skipped, never restored.
+- **The restore** computes the same plan before staging, refuses on a
+  conflict (exit 1, "refusing to overwrite existing file …, nothing was
+  restored") or on overwrites without `--yes` (exit 2), stages, then
+  promotes exactly the plan's entries. Each entry is classified again
+  just before it is written; a change since the plan stops the restore.
+  An overwrite writes a sibling temp file and renames it over the
+  destination. The rehearsal (L6) keeps the 2.x copy into its fresh
+  scratch root.
+- **`--preview`** (`--dry-run` is a visible alias) prints the steps, the
+  counts and every conflict/overwrite/skip. It is recorded as
+  `restore-preview` under the state lock.
+- **Selective restore:** `--source` runs only the steps for that name
+  (no `wait_healthy`); `--include` (clap value parser) is relative,
+  without `..`, and must match. A files-only selection passes `--include`
+  to restic. Probe: on Windows restic 0.20.0 matches only the `\C\…`
+  form; `/C/…`, `C:\…` and `C:/…` all restore 0 files. Paths with
+  pattern characters stage the whole snapshot.
+- **Destination validation** (exit 2): `--target` or a destination that
+  is the root, inside the state directory or a local repository; a
+  `--target` inside a backed-up file source.
+- **History:** `counts` `create`/`overwrite`/`skip`/`conflict`/`bytes`;
+  `reasons` `overwrite: <policy>`, `source:`/`include:`, the first five
+  conflicts; `level_reached` 5 when `--verify` checked a SQLite copy.
+- **Retention:** `RetentionDecision.policy` (serde default), `policies`
+  with each policy's rules in the JSON, a policy column and rule header
+  lines in the text form, and `prune-preview`/`prune` record the
+  forgotten ids and the counts in the history.
+- **Decisions:**
+  - The preview is built on `restic ls`, not `restore --dry-run`
+    (recorded in DESIGN D-8, "Implementation note"): staging means
+    restic's overwrite logic never sees the destinations.
+  - Created directories are not counted as files.
+  - `--from-engine` keeps the 2.x behavior; `--source`, `--include` and
+    `--overwrite` are refused with it.
+  - Drills (optional in D-8) are not implemented.
+- **Tests first.** 7 new integration tests and the strengthened
+  `restore_refuses_to_overwrite_existing_files` failed before the code
+  (8 failed, run locally). The 2.x assertion "stopped part-way" in that
+  test is replaced by stronger ones (the message names the file and
+  says nothing was restored, and no other file was promoted), because
+  the restore now refuses before promoting anything. New: 8 unit tests
+  in `promote.rs`; the policies test now also checks each decision's
+  `policy` and that the history's preview and apply snapshot sets are
+  equal.
+- **Local result** (Windows, restic 0.20.0): 410 passed, 1 failed
+  (`malicious_symlink_does_not_escape`: symlink privilege, as before),
+  19 ignored. clippy and fmt clean. Docs: `docs/restore.md` (new),
+  cli.md, history-format.md, limitations.md, security.md,
+  migration-3.0.md §7, policies.md, testing.md, index.md, CHANGELOG.
+- **Open:** Docker-volume and server-database steps are not in the plan;
+  a race between the last check and the write is possible (documented);
+  an SFTP repository on the same host is not detected.
 
 ### 2026-12-25 — Phase 5: verification and health
 
