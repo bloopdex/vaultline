@@ -91,9 +91,10 @@ switch them to credentials for you.
 - For hosts you trust less, use an append-only repository (restic's
   `rest-server --append-only`): a compromised host can then add
   snapshots but not delete them. Run `prune` from a trusted host.
-- Keep the state directory (`VAULTLINE_STATE_DIR`) owner-only. Vaultline
-  creates its `history` directory 0700 on unix, but not the state
-  directory itself.
+- Keep the state directory (`VAULTLINE_STATE_DIR`) owner-only. On unix
+  Vaultline creates it and its `history` directory 0700 and writes
+  `state.json` 0600. A directory that already exists keeps its mode;
+  `vaultline doctor` warns when it is open to group or others.
 
 ## The 0.8.0–2.0.0 password disclosure
 

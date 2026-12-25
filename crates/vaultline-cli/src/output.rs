@@ -69,7 +69,11 @@ pub fn document(command: &str, data: Option<Value>, error: Option<&VaultlineErro
             "category".into(),
             Value::String(err.category().as_str().into()),
         );
-        doc.insert("message".into(), Value::String(err.to_string()));
+        // Redacted like the history: no value read from a secret source
+        // and no URL userinfo, whatever the error quotes.
+        let message =
+            crate::history::redact_values(&err.to_string(), &crate::secret::resolved_values());
+        doc.insert("message".into(), Value::String(message));
     }
     Value::Object(doc)
 }
@@ -78,6 +82,22 @@ pub fn document(command: &str, data: Option<Value>, error: Option<&VaultlineErro
 mod tests {
     use super::*;
     use vaultline_core::error::{Category, ErrorKind};
+
+    /// Security review (Phase 8): a value read from a secret source never
+    /// reaches the document's `message`, whatever the error quotes.
+    #[test]
+    fn the_message_never_carries_a_secret_that_was_read() {
+        let name = format!("VAULTLINE_TEST_OUTPUT_SECRET_{}", std::process::id());
+        // SAFETY: a test-only variable no other test reads.
+        unsafe { std::env::set_var(&name, "s3cr\"et@va:lue") };
+        let secret = vaultline_core::model::Secret::Env(name);
+        let value = crate::secret::resolve(&secret, "test").expect("resolved");
+        let err = VaultlineError::new(ErrorKind::Operational, format!("restic said: {value}"));
+        let doc = document("backup-run", None, Some(&err));
+        let message = doc["message"].as_str().expect("message");
+        assert!(!message.contains(&value), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+    }
 
     #[test]
     fn success_document_carries_the_contract_fields() {

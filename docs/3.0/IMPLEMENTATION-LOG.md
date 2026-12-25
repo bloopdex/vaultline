@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 7a done (PR #20, `1e82c76`). Phase 7b (`vaultline serve` and the dashboard image) in review on `feat/3.0-phase7b`. Phase 8 (hardening, security review, upgrade test, docs set) next.
+- **Phase:** 7 done (PR #20 `1e82c76`, PR #21 `e93254a`). Phase 8 (security review, upgrade test, docs set) in review on `feat/3.0-phase8`. Phase 9 (performance, release) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,63 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 8: security review, upgrade test, docs set
+
+- **Security review** of the 3.0 code against the threat model
+  (`docs/security.md` §6.1–6.8) by a separate reviewer: no critical or
+  high finding. Each finding got a failing test first, then the fix.
+  - Medium — the state directory and `state.json` used the umask, so
+    a default 022 left history paths and snapshot records readable by
+    other users. Fix: on unix a new state directory is created 0700
+    (`state::create_owner_only_dir`) and `state.json` is written 0600.
+    An existing directory keeps its mode (no silent change); `doctor`
+    warns when it is open. Tests:
+    `a_new_state_directory_and_the_state_file_are_owner_only`,
+    `doctor_warns_about_a_state_directory_open_to_others` (unix only:
+    first run in CI).
+  - Low — `serve` bounded each read at 10 s but not the request, so a
+    client trickling one byte every 9 s held a connection slot. Fix: a
+    15 s whole-request deadline (408). Test
+    `a_trickled_request_times_out_as_a_whole`.
+  - Low — `GET …/config` returned the file as written, including a
+    token inline in a git `remote:` URL. Fix: the text and the
+    validation report are redacted, and a file shown redacted is
+    `writable: false`. Test
+    `inline_url_credentials_never_leave_through_the_api`.
+  - Low — the token file's owner and type were not checked, so a
+    symlink or another user's file was accepted. Fix: it must be a
+    regular file owned by the effective user (unix unit test).
+  - Hardening — a failure's JSON `message` could carry a secret value
+    an engine echoed. Fix: redacted against every secret read in the
+    run. Test `the_message_never_carries_a_secret_that_was_read`.
+  - Not reviewed: hook, quiesce and database restore commands (they
+    run what the configuration says, by design) and races in restore
+    staging.
+- **Upgrade and rollback** (`tests/upgrade.rs`, new; needs the 2.0.3
+  binary in `VAULTLINE_2X_BIN`, set by the Linux CI jobs): 2.0.3 backs
+  up; 3.0 reads and restores that snapshot; `config migrate --write`
+  keeps `.v1.bak`; 3.0 backs up and keeps `state.json.v1.bak`
+  byte-equal; 2.0.3 refuses the 3.0 files; rollback by renaming the
+  backups; 2.0.3 then lists, backs up, and restores the 3.0 snapshot
+  by engine id. Passed locally with the Windows 2.0.3 binary.
+- **Docs:** new `install.md`, `quickstart.md`,
+  `restic-compatibility.md`, `scheduling.md`, `verification.md`,
+  `retention.md`, `json.md`; README and index updated (README says 3.0
+  is unreleased until Phase 9). Fixed docs that no longer matched the
+  code: the per-policy reason string (policies.md), the prune plan
+  note (cli.md), the schema list (exit-codes.md), the restic floor in
+  vps.md, and the L5 doc comment in `model.rs`. The security changes
+  are in credentials.md, dashboard.md, security.md, cli.md,
+  limitations.md and the CHANGELOG.
+- **Local run (Windows, restic 0.20.0):** 445 passed, 1 failed
+  (`malicious_symlink_does_not_escape`, needs the symlink privilege),
+  20 ignored; fmt and clippy clean; links: 0 broken.
+- **CI run 51718685794** (`7989337`): Linux restic 0.17.1, 0.18.1 and
+  0.20.0 476/0/0 each, including `a_2x_install_upgrades_to_3_and_rolls_back`
+  against the 2.0.3 musl binary and the two unix-only mode tests;
+  Windows 446/0/20; the 0.16.4 refusal 1/0/0; dashboard smoke OK under
+  Docker and Podman.
 
 ### 2026-12-25 — Phase 7b: `vaultline serve` and the dashboard image
 

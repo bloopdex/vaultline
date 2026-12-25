@@ -379,6 +379,72 @@ fn version_is_open_and_everything_else_needs_the_token() {
     }
 }
 
+/// Security review (Phase 8): a client that trickles a request in, one
+/// byte at a time inside the per-read timeout, still loses its slot when
+/// the whole-request deadline passes.
+#[test]
+fn a_trickled_request_times_out_as_a_whole() {
+    let f = Fixture::new();
+    let s = f.serve(&[], None);
+    let mut stream = TcpStream::connect(&s.addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("timeout");
+    let started = Instant::now();
+    let request = format!(
+        "GET /api/v1/version HTTP/1.1\r\nHost: {}\r\nX-Slow: ",
+        s.addr
+    );
+    stream.write_all(request.as_bytes()).expect("send");
+    let mut answer = Vec::new();
+    while started.elapsed() < Duration::from_secs(40) {
+        if stream.write_all(b"a").is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        stream.set_nonblocking(true).expect("nonblocking");
+        let mut chunk = [0u8; 512];
+        if let Ok(n) = stream.read(&mut chunk) {
+            answer.extend_from_slice(&chunk[..n]);
+            if n == 0 || !answer.is_empty() {
+                break;
+            }
+        }
+        stream.set_nonblocking(false).expect("blocking");
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.starts_with("HTTP/1.1 408"),
+        "{answer:?} after {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// Security review (Phase 8): credentials written inline in a git remote
+/// are not returned by `GET config`, and such a file is not writable
+/// through the API (its text cannot be shown exactly).
+#[test]
+fn inline_url_credentials_never_leave_through_the_api() {
+    let f = Fixture::new();
+    let original = std::fs::read_to_string(&f.config).expect("config");
+    let with_remote = original.replace(
+        "    files:\n",
+        "    git:\n      - name: code\n        remote: \"https://deploy:ghp_SECRETTOKEN@example.com/shop.git\"\n        reference: main\n        capture: mirror\n    files:\n",
+    );
+    std::fs::write(&f.config, &with_remote).expect("config");
+    let s = f.serve(&["--allow-config-write"], None);
+    let reply = s.get("/api/v1/apps/shop/config");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.body.to_string();
+    assert!(!body.contains("ghp_SECRETTOKEN"), "{body}");
+    assert_eq!(reply.body["writable"], false, "{body}");
+}
+
 #[test]
 fn operation_requests_are_checked_before_anything_runs() {
     let f = Fixture::new();

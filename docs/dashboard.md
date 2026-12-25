@@ -45,7 +45,8 @@ config writes: off
 - **The token** is 32 random bytes from the operating system, written
   hex-encoded to `<state_dir>/api-token` on first start. On unix the
   file is created `0600`, and `serve` refuses to start when it is open
-  to group or others. On Windows its ACL is not checked. Delete the file
+  to group or others, is not a regular file (a symlink, for example) or
+  is owned by another user. On Windows its ACL is not checked. Delete the file
   and restart to make a new token. `--show-token` prints it.
 - **The address** is `127.0.0.1:8737` unless `--listen` says otherwise.
   An address that is not loopback is refused (exit 2) without
@@ -248,7 +249,11 @@ Off by default: `PUT` gets 403. With `serve --allow-config-write`:
   text replaces the file atomically, keeping its permissions.
 
 The API never returns a secret's value. The configuration holds only
-the names of secret sources ([credentials.md](credentials.md)).
+the names of secret sources ([credentials.md](credentials.md)). A
+credential written inline in a URL (a git `remote:` such as
+`https://user:token@host/…`) is redacted in `GET …/config`, and a file
+shown redacted is reported `writable: false`, so a redacted text can
+never be written back over the real one.
 
 ### Errors and limits
 
@@ -258,8 +263,8 @@ Errors are `{"error": {"status": 400, "message": "…"}}`.
   A body is framed by `Content-Length` only; `Transfer-Encoding` is
   refused (501). Percent-encoded paths are refused (400).
 - A connection is closed after one answer. At most 16 are served at
-  once; more get 503. A request that does not arrive within 10 seconds
-  gets 408.
+  once; more get 503. A request whose head and body have not arrived
+  within 15 seconds in all, or that stalls for 10 seconds, gets 408.
 
 ## Tests
 

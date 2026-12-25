@@ -190,7 +190,9 @@ threat → boundary → defense → status.
   so no CSRF, and no CORS headers. The Host header must be the listen
   address or a `--public-host` (421 otherwise), in `serve` and in the
   image's nginx. Requests are bounded (16 KiB head, 1 MiB body,
-  `Content-Length` only, 10 s, 16 connections). Each operation is a
+  `Content-Length` only, 15 s per request in all, 16 connections). The
+  token file must be a regular file owned by the user running `serve`.
+  `GET …/config` redacts credentials written inline in URLs. Each operation is a
   fixed argv of the `vaultline` binary with typed, checked parameters;
   no endpoint takes a command, and config writes are off unless
   `--allow-config-write`, then limited to retention, schedules and

@@ -583,7 +583,7 @@ pub enum VerificationLevel {
     L3,
     /// Selected files restorable (restore-to-scratch + compare).
     L4,
-    /// Databases restorable (scratch instance + integrity + row counts).
+    /// SQLite databases restore and pass `PRAGMA integrity_check`.
     L5,
     /// Full application recovery test (the disaster-recovery end-to-end).
     L6,

@@ -177,6 +177,23 @@ fn timer_env_check(units_installed: bool, env_file: &Path, names: &[String]) -> 
 
 /// The history file: readable, how damaged, and whether the next
 /// operation can write it.
+/// A state directory open to group or others (DECISIONS §6.8): one made
+/// by 2.x, or by hand. Vaultline creates it 0700 and never changes the
+/// mode of an existing one, so doctor says so.
+#[cfg(unix)]
+fn state_dir_check(state_dir: &Path) -> Option<Check> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(state_dir).ok()?.permissions().mode() & 0o777;
+    (mode & 0o077 != 0).then(|| Check {
+        name: "state directory".to_string(),
+        status: CheckStatus::Warning,
+        detail: format!(
+            "{} is open to group or others (mode {mode:o}); it holds the state, the history and the API token: run `chmod 700` on it",
+            state_dir.display()
+        ),
+    })
+}
+
 fn history_check(state_dir: &Path, found: &vaultline_core::history::HistoryRead) -> Check {
     let check = |status, detail| Check {
         name: "history".to_string(),
@@ -497,6 +514,8 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         let state_dir = state_dir()?;
         let found = vaultline_core::history::read(&state_dir, &app.name);
         checks.push(history_check(&state_dir, &found));
+        #[cfg(unix)]
+        checks.extend(state_dir_check(&state_dir));
         if let Some(check) = clock_check(&found, Utc::now()) {
             checks.push(check);
         }
@@ -1038,6 +1057,21 @@ mod tests {
             clock_check(&found, later).expect("check").status,
             CheckStatus::Ok
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_warns_about_a_state_directory_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let check = state_dir_check(dir.path()).expect("a warning");
+        assert_eq!(check.status, CheckStatus::Warning);
+        assert!(check.detail.contains("chmod 700"), "{}", check.detail);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        assert!(state_dir_check(dir.path()).is_none());
     }
 
     #[cfg(unix)]

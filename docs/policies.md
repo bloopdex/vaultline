@@ -72,7 +72,7 @@ order.
   per policy and job, named `vaultline-<app>-<policy>[-verify]`.
 - **Retention.** `backup prune` plans each policy over that policy's
   snapshots only, with that policy's rules, and every reason names the
-  policy (`policy hourly: keep_last (2 of 2)`). Each decision also has a
+  policy (`policy hourly: among the 2 most recent snapshots (keep_last)`). Each decision also has a
   `policy` field, and the text form prints each policy's rules first. Pruning still runs once
   per repository: one `restic forget` and one `restic prune`. The
   preview is exactly what `--apply` forgets.

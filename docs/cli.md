@@ -446,9 +446,8 @@ dry run — nothing changed. Re-run with --apply to forget 1 snapshot(s) and rec
 repository space. An earlier applied prune did not finish reclaiming space; --apply retries it.
 ```
 
-Note: the plan lists every recorded snapshot, so a snapshot forgotten by
-an earlier apply still prints as FORGET (and counts in the dry-run
-total). `--apply` skips it and says "0 snapshot(s) forgotten".
+Note: the plan covers only snapshots no applied prune has forgotten, so
+a snapshot an earlier apply forgot is not listed again.
 
 ### `vaultline backup unlock`
 
@@ -572,6 +571,8 @@ ok/warning/error with details:
   available (an unset variable, a missing credential or file, a file
   open to group or others). Commands are not run;
 - the history: readable, undamaged and writable;
+- on unix, the state directory: a warning when it is open to group or
+  others;
 - the clock;
 - on Linux, the systemd version and whether installed units match the
   configuration.

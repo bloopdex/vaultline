@@ -203,7 +203,12 @@ impl State {
         })?;
         let write = || -> std::io::Result<()> {
             use std::io::Write;
-            let mut file = std::fs::File::create(&tmp)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            // Owner-only (DECISIONS §6.8): the rename makes this the file.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&tmp)?;
             file.write_all(contents.as_bytes())?;
             file.sync_all()
         };
@@ -253,6 +258,17 @@ impl State {
             .snapshots
             .push(snapshot);
     }
+}
+
+/// Create a directory (and its missing parents) owner-only on unix (0700,
+/// DECISIONS §6.8). An existing directory keeps its mode; `doctor` warns
+/// when the state directory is open to others.
+pub fn create_owner_only_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// The backup a 2.x state gets before 3.0 first rewrites it.
@@ -368,7 +384,7 @@ impl StateLock {
         own_started: &dyn Fn() -> Option<String>,
         holder_alive: &dyn Fn(u32, Option<&str>) -> bool,
     ) -> Result<Self> {
-        std::fs::create_dir_all(state_dir).map_err(|e| {
+        create_owner_only_dir(state_dir).map_err(|e| {
             VaultlineError::with_source(
                 ErrorKind::Io,
                 format!("cannot create state directory {}", state_dir.display()),
@@ -519,6 +535,26 @@ impl Drop for StateLock {
 
 #[cfg(test)]
 mod tests {
+    /// DECISIONS §6.8 (security review, Phase 8): a state directory
+    /// Vaultline creates is 0700 and the state file 0600, whatever the
+    /// umask.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_state_directory_and_the_state_file_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("nested").join("state");
+        let mode =
+            |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        let lock = super::StateLock::acquire(&dir).expect("lock");
+        assert_eq!(mode(&dir), 0o700);
+        super::State::default()
+            .save(&dir.join("state.json"))
+            .expect("saved");
+        assert_eq!(mode(&dir.join("state.json")), 0o600);
+        drop(lock);
+    }
+
     use super::*;
     use crate::model::{
         ConfigMetadata, DatabaseSnapshotMeta, DatabaseType, DumpFormat, EngineSnapshotRef,
