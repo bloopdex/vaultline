@@ -7,17 +7,31 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 8 done (PR #22, `2fd3ce5`). Phase 9 (performance, 3.0.0 release) in review on `feat/3.0-release`.
+- **Phase:** 3.0 complete. **v3.0.0 released 2026-12-25** (`73553d3`, tag `v3.0.0`; record in `docs/release/3.0.0.md`). 3.0.x is in maintenance on `master`.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
-  - GHCR package visibility for the dashboard image. A first push may
-    create a private package. Visibility can only be changed in the
-    GitHub UI by the owner. Check it with an anonymous pull before the
-    release.
+  - Git, database and sidecar sources re-read every file on each run
+    (temporary staging paths; `docs/limitations.md`). A candidate for
+    3.0.x.
   - No local Docker on the development machine. Image builds and
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — v3.0.0 published
+
+- PR #23 merged as `73553d3` (head `a5729ce`, all 7 checks green).
+  Annotated tag `v3.0.0` (`300de6f`) on it. The release is published
+  and marked latest. Its assets: two binaries, `SHA256SUMS`,
+  `install.sh` and `install.ps1`.
+- Tag CI run 51726988353: Linux 477/0/0 ×3, Windows 447/0/20, 0.16.4
+  1/0/0. Every job is green.
+- Release run 51726988388: the GHCR push was denied on its first
+  attempt, the one that created the package. Re-running the job
+  succeeded: digest `sha256:2e0c8ab4…d634`, provenance attested and
+  verified, and the image can be pulled anonymously, so it is public.
+- Independent verification from a clean download: details in
+  `docs/release/3.0.0.md`, "Publication record".
 
 ### 2026-12-25 — Phase 9: performance and the 3.0.0 release commit
 
