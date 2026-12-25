@@ -840,6 +840,7 @@ impl Server {
             ("GET", ["retention"]) => {
                 self.read(&["backup".into(), "prune".into(), config, "--json".into()])
             }
+            ("GET", ["doctor"]) => self.read(&["doctor".into(), config, "--json".into()]),
             ("GET", ["config"]) => match read_config_file(&app.config) {
                 Ok(text) => {
                     // Credentials written inline in a URL never leave. Such
