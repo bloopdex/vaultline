@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 3a done (PR #15, `8a9a0cd`). 3b (JSON Lines history, state v2, `vaultline history`) in review on `feat/3.0-phase3b`. Phase 4 (bounded execution) next.
+- **Phase:** 3b done (PR #16, `4c464d2`). Phase 4 (bounded execution) in review on `feat/3.0-phase4`. Phase 5 (verification and health) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,130 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 4: bounded execution
+
+- **One process helper** (`vaultline-cli::process::Cmd`). Every child
+  goes through it: restic, rclone, dump and restore tools, docker, git,
+  quiesce, app checks, hooks, systemctl and the probes.
+  `every_subprocess_goes_through_the_helper` fails on any
+  `Command::new`, `.spawn()`, `.status()` or `wait_with_output` in
+  `src/` outside `process.rs`.
+  - It enforces deadlines: SIGTERM, a grace period (30 s,
+    `VAULTLINE_STOP_GRACE_SECONDS`), then kill. On Windows it
+    terminates at once. A deadline exits 9 (`timeout`).
+  - Stdin is null unless the caller feeds input. Output is read on
+    threads, with 2 s patience after a stop.
+- **Signals.** The handlers are installed directly: on unix,
+  `libc::signal` with an async-signal-safe handler (atomics, `write`,
+  `_exit`); on Windows, `SetConsoleCtrlHandler` from `windows-sys`.
+  - A first version used the `ctrlc` crate. The supply-chain job
+    rejected it (run 51688282420): 4 unvetted crates (`ctrlc`, `nix`,
+    `dispatch2`, a `libc` bump), about 64k lines of audit.
+  - Both `libc` 0.2.189 and `windows-sys` 0.61.2 were already in the
+    tree and covered by exemptions, so the lockfile adds no package.
+    `cargo vet check` and `cargo deny check` pass locally.
+  - The Windows handler is not exercised by a test: no test sends a
+    console control event.
+
+  The first signal sets a
+  flag; the running child is stopped and no new child starts. The error
+  path runs the normal cleanup, so the pause guard unpauses (its docker
+  call is marked `cleanup()` and runs despite the flag) and staging
+  directories drop. The history then records `interrupted`, the lock
+  is released, and the command exits 130. A second signal exits 130 at
+  once.
+- **Environment scrub (§6.4).** Every `RESTIC_*` and `RCLONE_*`
+  variable is removed except a tuning allowlist, and so are the AWS key
+  variables.
+  - A first version scrubbed every `RCLONE_*`. Two existing tests
+    caught it (`ftp_stalled_server_times_out`,
+    `ftp_interrupted_upload_never_becomes_a_backup`): they rely on
+    `RCLONE_TIMEOUT`/`RCLONE_CONTIMEOUT`, which vps.md documents as
+    passed through. The allowlist keeps them, and the unit test pins
+    both sides.
+- **Configuration (v2).**
+  - Per policy: `timeout`, `retry {attempts 1..=10, backoff}` and
+    `hooks {pre, post: [{command, timeout, on_failure}]}`.
+  - `timeout` on quiesce, database and app check.
+  - Durations are `Ns|Nm|Nh`; a bare number is a parse error.
+  - Defaults: hooks, quiesce and app checks 10 min; restic and dumps
+    unbounded.
+- **Retries.**
+  - Opt-in: the default is one attempt, so nothing slows down silently.
+  - Only for transient categories, never after a snapshot. Each attempt
+    is a history operation (`attempt`, shown by `history --json`).
+  - Classification is by exit code, so only lock-busy retries today.
+    Vaultline does not use restic's `--retry-lock`, so that every
+    attempt stays visible.
+- **Hooks.**
+  - Per policy, argv only. The quiesce rule stays the per-source
+    pre-step.
+  - The environment is scrubbed, minus every secret variable of the
+    **whole** application.
+  - `VAULTLINE_OPERATION_ID` in both phases, `VAULTLINE_OUTCOME` in
+    `post`.
+  - The redacted output tail goes into `reasons`. `abort` or
+    `continue`. A post hook never changes the result.
+- **Bug found and fixed in this phase:** hooks computed the secret
+  names from the policy *view*, which lacks the other policies'
+  databases. So a `nightly` hook saw the `url_env` value of an `hourly`
+  database. Regression test
+  `hooks_never_see_another_policys_database_secret`: it failed first
+  ("another policy's secret reached a hook") and passes with the fix
+  (the names come from the full application).
+- **Not changed on purpose:**
+  - no `TimeoutStartSec` in the generated units: oneshot units are
+    unbounded, matching restic's default;
+  - quiesce and app checks keep the base scrub, without the secret-name
+    removal, because an app check may need the database URL;
+  - pg_restore and mysql keep inherited output;
+  - `restore --from-engine` and `--dry-run` stay unrecorded.
+- **Tests:**
+  - `tests/execution.rs`:
+    - SIGTERM during backup, prune (`forget`), verify (`snapshots`,
+      its L3 cross-check) and restore, each giving exit 130, `interrupted`, and a next
+      real backup that succeeds. This is unix-only, ignored on Windows
+      with a reason;
+    - a hung backup stopped at `timeout: 2s` (exit 9);
+    - lock-busy retried with attempts 1 and 2;
+    - credentials not retried;
+    - hooks: env, outcome, reasons, abort/continue, post failure;
+    - the cross-policy secret.
+
+    A fake restic wraps the real one and hangs on one subcommand.
+  - The process units, and three config units for durations, execution
+    conversion and every bad field.
+- **Windows finding:** a stopped `.cmd` fake's own child (`ping`)
+  inherits the pipes. The timeout test therefore captures output in
+  files. The product has the same limit: on Windows only the direct
+  child is terminated, now recorded in limitations.md.
+- **Local result** (Windows, restic 0.20.0, `VAULTLINE_TEST_REQUIRE=1`):
+  380 passed, 1 failed (`malicious_symlink_does_not_escape`, the
+  symlink privilege), 19 ignored, before the cross-policy regression
+  test was added. After the fix, `tests/execution.rs` gives 7 passed
+  and 1 ignored (the unix-only signal test), and clippy
+  `-D warnings` is clean.
+- **Docs:** execution.md (new), config.md, policies.md, cli.md,
+  history-format.md, limitations.md (the signal limitation rewritten;
+  Windows process trees), security.md, migration-3.0.md §5, CHANGELOG.
+- **CI** (PR #17, run 51689848712, `4980bdf`, all 6 checks green):
+
+  | Job | Passed | Failed | Ignored |
+  |---|---|---|---|
+  | Linux, restic 0.17.1 | 405 | 0 | 0 |
+  | Linux, restic 0.18.1 | 405 | 0 | 0 |
+  | Linux, restic 0.20.0 | 405 | 0 | 0 |
+  | Windows | 382 | 0 | 19 |
+  | Linux, restic 0.16.4 refusal | 1 | 0 | 0 |
+
+  - `sigterm_during_backup_prune_check_and_restore_is_interrupted` ran
+    and passed in all three Linux jobs.
+  - Two earlier runs failed and were fixed:
+    - run 51688282420: cargo-vet rejected `ctrlc` (see Signals);
+    - run 51688798492: the signal test made the fake hang on `restore`
+      for verify, which at L1–L3 runs only `snapshots`. Backup and
+      prune interruption already passed there.
 
 ### 2026-12-24 — Phase 3b: operation history, state v2
 

@@ -79,9 +79,12 @@ threat → boundary → defense → status.
   ends the userinfo at the last `@` (unencoded `/` in passwords), moves
   a query-string `password=` out of the URI, refuses `sslpassword` (no
   out-of-band channel exists for it, so it could only travel in argv),
-  and never quotes the input in an error. restic's environment drops
-  `RESTIC_PASSWORD_FILE` and `RESTIC_PASSWORD_COMMAND`, so only the
-  declared password reaches it.
+  and never quotes the input in an error. Every child program's environment
+  drops the `RESTIC_*` and `RCLONE_*` variables (a short tuning list
+  excepted) and the AWS key variables, so only the declared password
+  and credentials reach restic
+  ([execution.md](execution.md#the-child-environment)). Hooks also lose
+  every variable the configuration names as a secret, for every policy.
 - **Status**: enforced — connection-string sanitization (including
   the shapes above, fixed in 2.0.1) and the pgpass format are
   unit-tested; the capture integration tests run against real servers.

@@ -11,7 +11,6 @@
 //! than recording a silently-incomplete snapshot.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 use chrono::Utc;
@@ -72,15 +71,15 @@ pub fn process_is_alive(pid: u32) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        std::process::Command::new("kill")
+        crate::process::Cmd::new("kill")
             .args(["-0", &pid.to_string()])
-            .status()
-            .map(|status| status.success())
+            .output()
+            .map(|output| output.status.success())
             .unwrap_or(true)
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
+        crate::process::Cmd::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
@@ -114,7 +113,7 @@ pub fn process_started(pid: u32) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        let output = std::process::Command::new("powershell")
+        let output = crate::process::Cmd::new("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -338,16 +337,12 @@ fn rclone_bin() -> Result<PathBuf> {
 /// on stdin, never argv; the obscured form is reversible, so it is
 /// handled as a secret too (only ever placed in the child environment).
 fn rclone_obscure(password: &str) -> Result<String> {
-    use std::io::Write as _;
-    use std::process::Stdio;
     let bin = rclone_bin()?;
-    let mut child = Command::new(&bin)
+    let output = crate::process::Cmd::new(&bin)
         .args(["obscure", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
+        .input(password.as_bytes())
+        .timeout(Some(std::time::Duration::from_secs(60)))
+        .output_or(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 VaultlineError::new(
                     ErrorKind::Operational,
@@ -360,17 +355,6 @@ fn rclone_obscure(password: &str) -> Result<String> {
                 VaultlineError::with_source(ErrorKind::Operational, "cannot start rclone", e)
             }
         })?;
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(password.as_bytes())
-        .map_err(|e| {
-            VaultlineError::with_source(ErrorKind::Operational, "cannot write to rclone", e)
-        })?;
-    let output = child.wait_with_output().map_err(|e| {
-        VaultlineError::with_source(ErrorKind::Operational, "rclone obscure failed", e)
-    })?;
     let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !output.status.success() || obscured.is_empty() {
         return Err(VaultlineError::new(
@@ -507,11 +491,10 @@ fn stage_git_mirror(name: &str, remote: &str) -> Result<(TempDir, PathBuf)> {
     })?;
     let target = staging.path().join(name);
     // `--`: a remote is always the positional repository, never an option.
-    let output = Command::new("git")
+    let output = crate::process::Cmd::new("git")
         .args(["clone", "--mirror", "--", remote])
         .arg(&target)
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 "cannot start git (is git installed?)",
@@ -535,10 +518,14 @@ fn stage_git_mirror(name: &str, remote: &str) -> Result<(TempDir, PathBuf)> {
 /// backup — a source that did not quiesce is not captured half-way.
 fn run_quiesce(name: &str, quiesce: &vaultline_core::model::Quiesce) -> Result<()> {
     info!(source = name, command = %quiesce.command, "running quiesce rule");
-    let output = Command::new(&quiesce.command)
+    let output = crate::process::Cmd::new(&quiesce.command)
         .args(&quiesce.args)
-        .output()
-        .map_err(|e| {
+        .timeout(Some(std::time::Duration::from_secs(
+            quiesce
+                .timeout_secs
+                .unwrap_or(vaultline_core::model::DEFAULT_HOOK_TIMEOUT_SECS),
+        )))
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!("cannot start quiesce command for source \"{name}\""),
@@ -579,10 +566,9 @@ pub fn resolve_volume_path(name: &str) -> Result<ResolvedVolumePath> {
         });
     }
     info!(volume = name, "resolving docker volume mountpoint");
-    let output = Command::new("docker")
+    let output = crate::process::Cmd::new("docker")
         .args(["volume", "inspect", "--format", "{{.Mountpoint}}", name])
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!(
@@ -631,8 +617,11 @@ impl Drop for ContainerPause {
         if !self.engaged {
             return;
         }
-        match Command::new("docker")
+        // Runs even after a signal: a paused writer must not stay paused.
+        match crate::process::Cmd::new("docker")
             .args(["unpause", &self.container])
+            .cleanup()
+            .timeout(Some(std::time::Duration::from_secs(60)))
             .output()
         {
             Ok(output) if output.status.success() => {
@@ -668,10 +657,9 @@ impl Drop for ContainerPause {
 /// whose pause fails aborts — never capture live writes under a pause
 /// that never happened.
 fn pause_container(container: &str) -> Result<ContainerPause> {
-    let output = Command::new("docker")
+    let output = crate::process::Cmd::new("docker")
         .args(["pause", container])
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!("docker is not available to pause container \"{container}\""),
@@ -687,7 +675,7 @@ fn pause_container(container: &str) -> Result<ContainerPause> {
     }
     // The pause failed — is the container even running? Evidence, not
     // stderr-message matching (the messages are docker's, not a contract).
-    let running = Command::new("docker")
+    let running = crate::process::Cmd::new("docker")
         .args(["inspect", "--format", "{{.State.Running}}", container])
         .output();
     match running {
@@ -771,10 +759,9 @@ pub fn stage_sidecar_capture(
         volume = volume_name,
         image, "capturing the volume through a read-only sidecar container"
     );
-    let output = Command::new("docker")
+    let output = crate::process::Cmd::new("docker")
         .args(sidecar_argv(volume_name, &host_half, image))
-        .output()
-        .map_err(|e| {
+        .output_or(|e| {
             VaultlineError::with_source(
                 ErrorKind::Operational,
                 format!("cannot run the sidecar container for volume \"{volume_name}\""),
@@ -826,12 +813,14 @@ pub fn scoped_excludes(paths: &[String], patterns: &[String]) -> Vec<String> {
 pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let app = config::load(&args.config)?;
     let views = policy_views(&app, args.policy.as_deref())?;
+    // From the whole application: a view lacks other policies' databases.
+    let secrets = crate::timer::secret_env_names(&app);
 
     let state_dir = state_dir()?;
     let lock = state_lock(&state_dir)?;
     if let [view] = views.as_slice() {
         let mut doc = None;
-        let result = recorded_group(&lock, view, &state_dir, args.json, &mut doc);
+        let result = recorded_group(&lock, view, &secrets, &state_dir, args.json, &mut doc);
         if let (true, Some(doc)) = (args.json, doc) {
             crate::output::json(doc);
         }
@@ -845,7 +834,7 @@ pub fn run_backup(args: BackupRunArgs) -> Result<()> {
     let mut first_error = None;
     for view in &views {
         let mut doc = None;
-        let result = recorded_group(&lock, view, &state_dir, args.json, &mut doc);
+        let result = recorded_group(&lock, view, &secrets, &state_dir, args.json, &mut doc);
         snapshots.extend(doc);
         if let Err(e) = result {
             warn!(policy = view.policy, error = %e, "policy group failed");
@@ -897,20 +886,82 @@ pub fn policy_views(app: &Application, only: Option<&str>) -> Result<Vec<Applica
 }
 
 /// [`backup_group`] as one recorded `backup` operation.
+///
+/// A run that failed for a transient reason before producing a snapshot
+/// is retried up to the policy's `retry.attempts`, waiting `backoff`,
+/// then twice that, and so on (D-5). Each attempt is its own operation.
 fn recorded_group(
     lock: &vaultline_core::state::StateLock,
     app: &Application,
+    secrets: &[String],
     state_dir: &Path,
     json: bool,
     doc: &mut Option<serde_json::Value>,
 ) -> Result<()> {
-    crate::history::recorded(
+    let retry = app.execution.retry;
+    let mut attempt = 1;
+    loop {
+        let result = attempt_group(lock, app, secrets, state_dir, json, doc, attempt);
+        match &result {
+            Err(e) if attempt < retry.attempts && doc.is_none() && is_transient(e.category()) => {
+                let wait = std::time::Duration::from_secs(
+                    retry
+                        .backoff_secs
+                        .saturating_mul(1 << (attempt - 1).min(16)),
+                );
+                warn!(
+                    policy = app.policy,
+                    attempt,
+                    error = %e,
+                    "transient failure: retrying in {}",
+                    crate::process::human(wait)
+                );
+                crate::process::sleep(wait, "the wait before a retry")?;
+                attempt += 1;
+            }
+            _ => return result,
+        }
+    }
+}
+
+/// The failures worth another attempt (D-5): never configuration,
+/// credentials or a missing repository.
+fn is_transient(category: vaultline_core::error::Category) -> bool {
+    use vaultline_core::error::Category;
+    matches!(
+        category,
+        Category::LockBusy | Category::StorageIo | Category::Network
+    )
+}
+
+/// One attempt: pre hooks, the backup, post hooks.
+fn attempt_group(
+    lock: &vaultline_core::state::StateLock,
+    app: &Application,
+    secrets: &[String],
+    state_dir: &Path,
+    json: bool,
+    doc: &mut Option<serde_json::Value>,
+    attempt: u32,
+) -> Result<()> {
+    crate::history::recorded_attempt(
         lock,
         state_dir,
         app,
         "backup",
         Some(&app.policy),
-        |finish| {
+        attempt,
+        |finish, op| {
+            let op = op.unwrap_or_default();
+            let hooks = &app.execution.hooks;
+            run_hooks(
+                app,
+                secrets,
+                "pre",
+                &hooks.pre,
+                &[("VAULTLINE_OPERATION_ID", op)],
+                finish,
+            )?;
             let result = backup_group(app, state_dir, json, doc);
             if let Some(record) = doc.as_ref() {
                 finish.snapshot_ids = record["id"]
@@ -924,9 +975,116 @@ fn recorded_group(
                 .ok()
                 .map(VerificationLevel::to_number);
             }
+            let outcome = crate::output::outcome_for(
+                result.as_ref().err().map_or(0, VaultlineError::exit_code),
+            );
+            // A post hook never changes the backup's result (D-5).
+            let _ = run_hooks(
+                app,
+                secrets,
+                "post",
+                &hooks.post,
+                &[
+                    ("VAULTLINE_OPERATION_ID", op),
+                    ("VAULTLINE_OUTCOME", outcome),
+                ],
+                finish,
+            );
             result
         },
     )
+}
+
+/// Run a policy's hooks for `phase` (D-5): argv only, no secret in the
+/// environment, each with its own limit. Every hook's result and output
+/// tail becomes a reason in the history. A failed `pre` hook with
+/// `on_failure: abort` stops the backup; a failed `post` hook with
+/// `abort` stops the hooks after it.
+fn run_hooks(
+    app: &Application,
+    secrets: &[String],
+    phase: &str,
+    hooks: &[vaultline_core::model::Hook],
+    env: &[(&str, &str)],
+    finish: &mut vaultline_core::history::Finish,
+) -> Result<()> {
+    use vaultline_core::model::{DEFAULT_HOOK_TIMEOUT_SECS, OnFailure};
+    for hook in hooks {
+        let program = &hook.command[0];
+        let mut cmd = crate::process::Cmd::new(program);
+        cmd.args(&hook.command[1..])
+            .without_env(secrets)
+            .timeout(Some(std::time::Duration::from_secs(
+                hook.timeout_secs.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECS),
+            )));
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let result = cmd.output_or(|e| {
+            VaultlineError::with_source(
+                ErrorKind::Operational,
+                format!("cannot start the {phase} hook {program}"),
+                e,
+            )
+        });
+        let failure = match result {
+            Ok(out) => {
+                let tail = output_tail(&out);
+                if out.status.success() {
+                    finish
+                        .reasons
+                        .push(format!("{phase} hook {program}: ok{tail}"));
+                    continue;
+                }
+                format!(
+                    "{phase} hook {program} failed (exit {}){tail}",
+                    out.status
+                        .code()
+                        .map_or_else(|| "by a signal".to_string(), |c| c.to_string())
+                )
+            }
+            Err(e) if e.category() == vaultline_core::error::Category::Interrupted => {
+                finish
+                    .reasons
+                    .push(format!("{phase} hook {program}: not run, interrupted"));
+                return Err(e);
+            }
+            Err(e) => format!("{phase} hook {program} failed: {e}"),
+        };
+        warn!(policy = app.policy, "{failure}");
+        finish.reasons.push(failure.clone());
+        if hook.on_failure == OnFailure::Abort {
+            return Err(VaultlineError::categorized(
+                ErrorKind::Operational,
+                vaultline_core::error::Category::HookFailed,
+                if phase == "pre" {
+                    format!("{failure}; the backup did not run (on_failure: abort)")
+                } else {
+                    failure
+                },
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `: <last lines of stderr, else stdout>` for a hook's reason.
+fn output_tail(out: &std::process::Output) -> String {
+    let text = if out.stderr.is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    };
+    let text = String::from_utf8_lossy(text);
+    let lines: Vec<&str> = text.lines().rev().take(3).collect();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ": {}",
+            lines.into_iter().rev().collect::<Vec<_>>().join(" | ")
+        )
+    }
 }
 
 /// Back up one policy group into one snapshot. `doc` receives the JSON
@@ -1213,6 +1371,9 @@ fn backup_group(
         &tags,
         &extra_envs,
         &storage_opts,
+        app.execution
+            .timeout_secs
+            .map(std::time::Duration::from_secs),
     )?;
     let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -1435,6 +1596,7 @@ mod tests {
             policy: "default".to_string(),
             policies: Vec::new(),
             component_policies: Default::default(),
+            execution: Default::default(),
             restore: vaultline_core::model::RestoreProcedure {
                 steps: Vec::new(),
                 path_map: Vec::new(),

@@ -25,18 +25,33 @@ pub fn recorded(
     policy: Option<&str>,
     f: impl FnOnce(&mut Finish) -> Result<()>,
 ) -> Result<()> {
+    recorded_attempt(lock, state_dir, app, kind, policy, 1, |finish, _| f(finish))
+}
+
+/// [`recorded`] for one attempt of a retried operation. `f` also gets
+/// the operation id (absent when the history cannot be written).
+#[allow(clippy::too_many_arguments)]
+pub fn recorded_attempt(
+    lock: &StateLock,
+    state_dir: &Path,
+    app: &Application,
+    kind: &str,
+    policy: Option<&str>,
+    attempt: u32,
+    f: impl FnOnce(&mut Finish, Option<&str>) -> Result<()>,
+) -> Result<()> {
     let mut problem = None;
     let mut writer = open(lock, state_dir, &app.name)
         .map_err(|e| problem = Some(e.to_string()))
         .ok();
     let op = writer.as_mut().and_then(|w| {
-        w.start(kind, policy, None)
+        w.start_attempt(kind, policy, None, attempt)
             .map_err(|e| problem = Some(e.to_string()))
             .ok()
     });
 
     let mut finish = Finish::default();
-    let result = f(&mut finish);
+    let result = f(&mut finish, op.as_ref().map(|op| op.id.as_str()));
     if let Err(e) = &result {
         finish.exit_code = e.exit_code();
         finish.category = Some(e.category().as_str().to_string());
@@ -203,12 +218,14 @@ pub fn run_history(args: HistoryArgs) -> Result<()> {
                 "started_at": r.started.as_ref().map(|e| e.at),
                 "ended_at": end.map(|e| e.at),
                 "imported": r.started.is_none(),
+                "attempt": r.started.as_ref().and_then(|e| e.attempt),
                 "exit_code": end.and_then(|e| e.exit_code),
                 "category": end.and_then(|e| e.category.clone()),
                 "message": end.and_then(|e| e.message.clone()),
                 "duration_ms": end.and_then(|e| e.duration_ms),
                 "level_reached": end.and_then(|e| e.level_reached),
                 "snapshot_ids": end.and_then(|e| e.snapshot_ids.clone()).unwrap_or_default(),
+                "reasons": end.and_then(|e| e.reasons.clone()).unwrap_or_default(),
             })
         })
         .collect();

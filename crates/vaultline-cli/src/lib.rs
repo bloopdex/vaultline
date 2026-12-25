@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod migrate;
 pub mod ops;
 pub mod output;
+pub mod process;
 pub mod prune;
 pub mod rebuild;
 pub mod restore;
@@ -27,6 +28,7 @@ pub use vaultline_core::error::{ErrorKind, VaultlineError};
 /// one JSON document on stdout once the result is known (DECISIONS §4).
 pub fn run(cli: cli::Cli) -> i32 {
     logging::init(cli.log_format);
+    process::install_signal_handler();
     let (command, json) = cli.command.contract();
     let result = dispatch(cli);
     let data = output::take();

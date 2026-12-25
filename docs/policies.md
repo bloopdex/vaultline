@@ -80,6 +80,9 @@ order.
 - **Restore.** A snapshot is restored with its own policy's components
   and restore steps. A `wait_healthy` step belongs to the default
   policy.
+- **Execution.** Each policy has its own backup time limit, retry rule
+  and pre/post hooks ([execution.md](execution.md)). A hook never sees
+  a secret of any policy.
 
 ## Selecting snapshots
 
