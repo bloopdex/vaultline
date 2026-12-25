@@ -225,6 +225,33 @@ ADR-008 amendments). What remains:
 - **How to avoid it**: point hooks and app checks at the program
   itself, not at a shell wrapper.
 
+## The restore plan is checked twice, not locked
+
+The restore plans every destination, then restores the snapshot into
+staging (which can take hours), then checks each entry again just
+before writing it. A file that appears in between stops the restore
+with an error, and that file is untouched. What is not prevented is a
+change in the instant between that last check and the write: a local
+user who can write into the destination tree can race it. Restore into
+a directory only trusted users can write to.
+
+Other limits of the plan:
+- it is computed from a full `restic ls` listing held in memory, so a
+  snapshot with millions of entries costs memory in proportion;
+- paths are compared lexically (`..` resolved, symlinks not followed;
+  case-insensitive on Windows). A destination reached through a
+  symlink above the step's target is not recognized as the state
+  directory or the repository;
+- only a local repository is known by path. An SFTP repository on the
+  same host is not refused as a destination;
+- a selective restore of anything but a file source stages the whole
+  snapshot, and so does a selected path containing `*`, `?`, `[` or
+  `\` (restic would read it as a pattern). The plan still promotes only
+  the selected paths;
+- promoted files get the restore time as their modification time;
+- docker volumes and server databases are not in the plan
+  ([restore.md](restore.md#not-in-30)).
+
 ## `backup list` shows snapshots a prune forgot
 
 - **What is missing**: a forgotten marker. `backup list` (text and

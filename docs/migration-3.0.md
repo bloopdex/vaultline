@@ -101,6 +101,30 @@ non-zero exit as "status is broken" now sees the health instead:
 
 The 2.x `--json` fields are unchanged; a `health` object is added.
 
+## 7. Restore plans before it writes
+
+- `restore --dry-run` is now `restore --preview` (`--dry-run` still
+  works). It shows what each destination would get (create, overwrite,
+  skip, conflict), so it now needs restic and the repository, takes the
+  state lock, and is recorded as `restore-preview`. In 2.x it printed
+  the steps without touching the repository.
+- A restore whose destination already holds one of its files is
+  refused **before anything is restored**. In 2.x it failed at that
+  file, part-way, after promoting the earlier ones. The message still
+  starts with `refusing to overwrite existing file`. `--overwrite
+  if-newer|always` with `--yes` replaces files instead
+  ([restore.md](restore.md)).
+- A restore target that is `/`, inside the state directory, inside a
+  local repository, or inside a backed-up source is refused (exit 2).
+  The default target `./vaultline-restore` is therefore refused when the
+  current directory is inside a backed-up source: pass `--target`.
+- `restore --json` keeps its 2.x fields and adds the plan (`overwrite`,
+  `files`, `changes`, and more).
+- `backup prune` text lines gain a column, the deciding policy, between
+  the time and the reasons, and start with one `policy <name>: <rules>`
+  line per policy. Scripts that split on tabs and read the reasons as
+  the fourth field need updating.
+
 ## Rolling back to 2.x
 
 2.x refuses what 3.0 writes, so a downgrade fails loudly instead of

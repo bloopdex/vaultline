@@ -204,7 +204,8 @@ fn restore_executes_the_procedure_sandbox_then_promote() {
 }
 
 /// The promotion contract: an existing file at the destination is an
-/// error naming the file — never a silent overwrite.
+/// error naming the file — never a silent overwrite. Since 3.0 the plan
+/// finds the collision first, so nothing at all is promoted.
 #[test]
 fn restore_refuses_to_overwrite_existing_files() {
     if restic_bin().is_none() || sqlite3_bin().is_none() {
@@ -230,14 +231,17 @@ fn restore_refuses_to_overwrite_existing_files() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("refusing to overwrite"))
-        // The partial-restore guidance (ADR-007): the operator is told the
-        // promotion stopped part-way and how to retry.
-        .stderr(predicate::str::contains("stopped part-way"));
+        .stderr(predicate::str::contains("hello.txt"))
+        .stderr(predicate::str::contains("nothing was restored"));
 
     assert_eq!(
         std::fs::read_to_string(fixture.restore_target.join("uploads/hello.txt")).expect("file"),
         "DO NOT TOUCH",
         "the existing file must be untouched"
+    );
+    assert!(
+        !fixture.restore_target.join("uploads/nested").exists(),
+        "no other file was promoted either"
     );
 }
 
@@ -1846,4 +1850,429 @@ fn from_engine_never_overwrites_existing_files() {
         "the staging area does not stay behind after success: {:?}",
         std::fs::read_dir(&raw_target).map(|d| d.count())
     );
+}
+
+// ---- 3.0 Phase 6: restore preview, overwrite policy, selective restore,
+// destination validation (DESIGN D-8, the guarantee table) ----
+
+impl Fixture {
+    fn restore(&self, args: &[&str]) -> assert_cmd::Command {
+        let mut cmd = vaultline();
+        cmd.args(["restore", "latest", "--config"])
+            .arg(&self.config)
+            .arg("--target")
+            .arg(&self.restore_target)
+            .args(args)
+            .env("VAULTLINE_TEST_PASSWORD", "test-password")
+            .env("VAULTLINE_STATE_DIR", self.state_dir());
+        cmd
+    }
+
+    /// The `--json` document of a restore that exits `code`.
+    fn restore_json(&self, args: &[&str], code: i32) -> serde_json::Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = self.restore(&all).assert().code(code).get_output().clone();
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "not JSON ({e}): {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    }
+
+    /// The `finished` history lines of one kind.
+    fn finished(&self, kind: &str) -> Vec<serde_json::Value> {
+        let path = self.state_dir().join("history").join("thornwa.jsonl");
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|l| l["event"] == "finished" && l["kind"] == kind)
+            .collect()
+    }
+}
+
+/// (action, path) of every planned file or link (directories aside).
+fn file_changes(doc: &serde_json::Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = doc["changes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("changes: {doc}"))
+        .iter()
+        .filter(|c| c["kind"] != "dir")
+        .map(|c| {
+            (
+                c["action"].as_str().expect("action").to_string(),
+                c["path"].as_str().expect("path").to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The preview names every conflict and writes nothing; once the
+/// conflict is gone, the restore promotes exactly the previewed file set
+/// (D-8: the preview's file set equals the executed file set).
+#[test]
+fn the_preview_lists_conflicts_and_the_restore_promotes_exactly_its_file_set() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let hello = fixture.restore_target.join("uploads/hello.txt");
+    std::fs::create_dir_all(hello.parent().expect("parent")).expect("dir");
+    std::fs::write(&hello, "DO NOT TOUCH").expect("existing file");
+
+    let preview = fixture.restore_json(&["--preview"], 0);
+    assert_eq!(preview["overwrite"], "never", "{preview}");
+    assert_eq!(preview["files"]["conflict"], 1, "{preview}");
+    let conflict = preview["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .find(|c| c["action"] == "conflict")
+        .expect("a conflict entry");
+    assert!(
+        conflict["path"]
+            .as_str()
+            .expect("path")
+            .ends_with("hello.txt"),
+        "{conflict}"
+    );
+    assert!(
+        conflict["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("exists"),
+        "{conflict}"
+    );
+    assert!(
+        !fixture.restore_target.join("uploads/nested").exists(),
+        "the preview writes nothing"
+    );
+    assert!(!fixture.restore_target.join(".vaultline").exists());
+    // `--dry-run` stays an alias.
+    let alias = fixture.restore_json(&["--dry-run"], 0);
+    assert_eq!(file_changes(&alias), file_changes(&preview));
+    // The text form prints the conflict.
+    fixture
+        .restore(&["--preview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("conflict"))
+        .stdout(predicate::str::contains("hello.txt"));
+    let previews = fixture.finished("restore-preview");
+    assert_eq!(previews.len(), 3, "each preview is recorded");
+    assert_eq!(previews[0]["counts"]["conflict"], 1, "{}", previews[0]);
+
+    std::fs::remove_file(&hello).expect("remove the conflict");
+    let preview = fixture.restore_json(&["--preview"], 0);
+    assert_eq!(preview["files"]["conflict"], 0, "{preview}");
+    let planned = file_changes(&preview);
+    assert!(
+        planned.iter().all(|(action, _)| action == "create"),
+        "{planned:?}"
+    );
+    assert!(
+        planned.len() >= 3,
+        "two files and the database: {planned:?}"
+    );
+
+    let report = fixture.restore_json(&[], 0);
+    assert_eq!(
+        file_changes(&report),
+        planned,
+        "execution follows the preview"
+    );
+    for (_, path) in &planned {
+        assert!(Path::new(path).is_file(), "{path} was promoted");
+    }
+    let restores = fixture.finished("restore");
+    assert_eq!(restores.len(), 1);
+    assert_eq!(restores[0]["counts"]["create"], planned.len() as u64);
+    assert_eq!(restores[0]["outcome"], "success");
+}
+
+/// `--overwrite always` replaces existing files, but only with `--yes`
+/// when the plan shows an overwrite; the choice is recorded.
+#[test]
+fn overwrite_always_requires_yes_and_is_recorded() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let hello = fixture.restore_target.join("uploads/hello.txt");
+    std::fs::create_dir_all(hello.parent().expect("parent")).expect("dir");
+    std::fs::write(&hello, "older copy").expect("existing file");
+
+    let preview = fixture.restore_json(&["--preview", "--overwrite", "always"], 0);
+    assert_eq!(preview["overwrite"], "always");
+    assert_eq!(preview["files"]["overwrite"], 1, "{preview}");
+    assert_eq!(preview["files"]["conflict"], 0, "{preview}");
+
+    let refused = fixture.restore_json(&["--overwrite", "always"], 2);
+    assert!(
+        refused["message"]
+            .as_str()
+            .expect("message")
+            .contains("--yes"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&hello).expect("read"), "older copy");
+    assert!(!fixture.restore_target.join("uploads/nested").exists());
+
+    let report = fixture.restore_json(&["--overwrite", "always", "--yes"], 0);
+    assert_eq!(report["files"]["overwrite"], 1, "{report}");
+    assert_eq!(
+        std::fs::read_to_string(&hello).expect("read"),
+        "hello world"
+    );
+    let restores = fixture.finished("restore");
+    let last = restores.last().expect("recorded");
+    assert_eq!(last["counts"]["overwrite"], 1, "{last}");
+    assert!(
+        last["reasons"]
+            .as_array()
+            .expect("reasons")
+            .iter()
+            .any(|r| r == "overwrite: always"),
+        "{last}"
+    );
+}
+
+/// `--overwrite if-newer` keeps a destination file that is newer than
+/// the snapshot's copy, and replaces an older one.
+#[test]
+fn overwrite_if_newer_compares_modification_times() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let hello = fixture.restore_target.join("uploads/hello.txt");
+    std::fs::create_dir_all(hello.parent().expect("parent")).expect("dir");
+    std::fs::write(&hello, "edited after the backup").expect("newer file");
+
+    let report = fixture.restore_json(&["--overwrite", "if-newer"], 0);
+    assert_eq!(report["files"]["skip"], 1, "{report}");
+    assert_eq!(report["files"]["overwrite"], 0, "{report}");
+    assert_eq!(
+        std::fs::read_to_string(&hello).expect("read"),
+        "edited after the backup"
+    );
+
+    // An older destination copy is replaced (with --yes).
+    let other = tempfile::tempdir().expect("tempdir");
+    let target = other.path().join("restored");
+    let old = target.join("uploads/hello.txt");
+    std::fs::create_dir_all(old.parent().expect("parent")).expect("dir");
+    std::fs::write(&old, "ancient").expect("old file");
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .expect("open")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+        .expect("set mtime");
+    let config = std::fs::read_to_string(&fixture.config)
+        .expect("config")
+        .replace(&yaml_path(&fixture.restore_target), &yaml_path(&target));
+    let config_path = other.path().join("vaultline.yml");
+    std::fs::write(&config_path, config).expect("config");
+    let out = vaultline()
+        .args([
+            "restore",
+            "latest",
+            "--json",
+            "--overwrite",
+            "if-newer",
+            "--yes",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg("--target")
+        .arg(&target)
+        .env("VAULTLINE_TEST_PASSWORD", "test-password")
+        .env("VAULTLINE_STATE_DIR", fixture.state_dir())
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(doc["files"]["overwrite"], 1, "{doc}");
+    assert_eq!(std::fs::read_to_string(&old).expect("read"), "hello world");
+}
+
+/// The default policy refuses before anything is restored: a conflict
+/// found by the plan promotes nothing at all (the procedure-restore
+/// variant of the never-overwrite guarantee).
+#[test]
+fn a_conflict_refuses_the_procedure_restore_before_any_promotion() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    // The conflict is in the LAST step, so a restore that promoted step
+    // by step would already have written the files.
+    std::fs::create_dir_all(&fixture.restore_target).expect("dir");
+    std::fs::write(fixture.restore_target.join("restored.db"), "not a db").expect("existing");
+
+    let doc = fixture.restore_json(&[], 1);
+    let message = doc["message"].as_str().expect("message");
+    assert!(message.contains("refusing to overwrite"), "{doc}");
+    assert!(message.contains("restored.db"), "{doc}");
+    assert!(
+        !fixture.restore_target.join("uploads").exists(),
+        "nothing was promoted"
+    );
+    assert!(!fixture.restore_target.join(".vaultline").exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.restore_target.join("restored.db")).expect("read"),
+        "not a db"
+    );
+    // A database file is never overwritten, whatever the policy.
+    let doc = fixture.restore_json(&["--overwrite", "always", "--yes"], 1);
+    assert!(
+        doc["message"]
+            .as_str()
+            .expect("message")
+            .contains("restored.db"),
+        "{doc}"
+    );
+}
+
+/// `--include` paths are relative to the source and never leave it;
+/// `--include` needs `--source`; `--source` must name a restore step.
+#[test]
+fn include_paths_are_validated() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    for bad in [
+        "../outside",
+        "nested/../../x",
+        "/etc",
+        "\\abs",
+        "C:\\Windows",
+        "c:/x",
+        "",
+    ] {
+        fixture
+            .restore(&["--preview", "--source", "uploads", "--include", bad])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("--include"));
+    }
+    fixture
+        .restore(&["--preview", "--include", "nested"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--source"));
+    fixture
+        .restore(&["--preview", "--source", "nope"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("nope"));
+}
+
+/// Selective restore: one source, one path within it. Nothing else is
+/// promoted, and an include that matches nothing is an error.
+#[test]
+fn selective_restore_promotes_only_the_included_path() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let selective = ["--source", "uploads", "--include", "nested"];
+
+    let preview = fixture.restore_json(&[&["--preview"][..], &selective[..]].concat(), 0);
+    let planned = file_changes(&preview);
+    assert_eq!(planned.len(), 1, "{planned:?}");
+    assert!(planned[0].1.ends_with("data.txt"), "{planned:?}");
+
+    let report = fixture.restore_json(&selective, 0);
+    assert_eq!(file_changes(&report), planned);
+    assert_eq!(
+        std::fs::read_to_string(fixture.restore_target.join("uploads/nested/data.txt"))
+            .expect("restored"),
+        "nested data"
+    );
+    assert!(!fixture.restore_target.join("uploads/hello.txt").exists());
+    assert!(!fixture.restore_target.join("restored.db").exists());
+
+    fixture
+        .restore(&["--preview", "--source", "uploads", "--include", "missing"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("matches nothing"));
+}
+
+/// The destination may not be the filesystem root, the state directory,
+/// the repository, or (for the staging target) inside a backed-up source.
+#[test]
+fn the_destination_may_not_be_root_state_repository_or_a_source() {
+    if restic_bin().is_none() || sqlite3_bin().is_none() {
+        skip("restic or sqlite3 not available");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.backup();
+    let run = |target: &Path, extra: &[&str]| {
+        let mut cmd = vaultline();
+        cmd.args(["restore", "latest", "--config"])
+            .arg(&fixture.config)
+            .arg("--target")
+            .arg(target)
+            .args(extra)
+            .env("VAULTLINE_TEST_PASSWORD", "test-password")
+            .env("VAULTLINE_STATE_DIR", fixture.state_dir());
+        cmd
+    };
+    for (target, what) in [
+        (fixture.state_dir(), "state directory"),
+        (fixture.state_dir().join("sub"), "state directory"),
+        (fixture.repo.clone(), "repository"),
+        (fixture.uploads.join("x"), "backed-up source"),
+    ] {
+        for mode in [&["--preview"][..], &[][..]] {
+            run(&target, mode)
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains(what));
+        }
+    }
+    let root = if cfg!(windows) { "C:\\" } else { "/" };
+    run(Path::new(root), &["--preview"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("root"));
+    // A procedure destination mapped onto the root or into the state
+    // directory is refused too.
+    let declared = format!("{}/uploads", yaml_path(&fixture.restore_target));
+    for (to, what) in [
+        ("/".to_string(), "root"),
+        (yaml_path(&fixture.state_dir().join("x")), "state directory"),
+    ] {
+        run(
+            &fixture.restore_target,
+            &["--preview", "--path-map", &format!("{declared}={to}")],
+        )
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(what));
+    }
+    assert!(!fixture.state_dir().join("sub").exists());
+    assert!(!fixture.uploads.join("x").exists());
 }

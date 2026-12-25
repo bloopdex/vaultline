@@ -54,9 +54,9 @@ failed.
 |---|---|---|
 | `backup run` | `backup` | one operation per policy group and attempt, with `policy`; `snapshot_ids` holds the snapshot, `level_reached` 1 or 2; `reasons` holds each hook's result ([execution.md](execution.md#hooks)) |
 | `backup verify` | `verify` | with `policy`; the snapshot verified and the level reached |
-| `backup prune` | `prune-preview` | without `--apply` |
-| `backup prune --apply` | `prune` | |
-| `restore` | `restore` | with `policy`; the snapshot restored |
+| `backup prune` | `prune-preview` / `prune` | `snapshot_ids` holds the snapshots the plan forgets (and those the engine no longer holds); `counts` holds `kept`, `forget` and `gone` |
+| `restore --preview` | `restore-preview` | with `policy`; the snapshot; the plan's `counts` and `reasons` (below) |
+| `restore` | `restore` | with `policy`; the snapshot restored; `counts` holds `create`, `overwrite`, `skip`, `conflict` and `bytes`; `reasons` holds `overwrite: <policy>`, the `source:`/`include:` of a selective restore and the first five conflicts; `level_reached` 5 when `--verify` checked a restored SQLite copy ([restore.md](restore.md#history)) |
 | `backup unlock` | `unlock` | |
 | `state rebuild` | `rebuild` | `snapshot_ids` holds the snapshots it recorded |
 
@@ -64,8 +64,8 @@ failed.
 themselves.
 
 Not recorded: commands that only read (`status`, `doctor`, `backup
-list`, `backup inspect`, `history`), `restore --dry-run`, and `restore
---from-engine`. None of them takes the state lock. A run that cannot
+list`, `backup inspect`, `history`), and `restore --from-engine`. None
+of them takes the state lock. A run that cannot
 take the state lock is not recorded either. It exits 5 (`lock-busy`)
 and says so on stderr.
 

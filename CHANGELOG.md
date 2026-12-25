@@ -93,12 +93,39 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   - `vaultline doctor` adds checks for history (readable, undamaged,
     writable), the clock, the systemd version, and whether installed
     units still match the configuration. Every detail is redacted.
+- **Restore preview and overwrite policies** ([docs/restore.md](docs/restore.md)).
+  - `restore --preview` (`--dry-run` is an alias) prints the plan: for
+    every destination, create, overwrite, skip or conflict, with counts
+    and bytes, and every conflict.
+  - The restore computes the same plan and promotes exactly its
+    entries. Each entry is checked again before it is written; a
+    destination that changed since the plan stops the restore.
+  - `--overwrite never|if-newer|always` (default `never`); overwrites
+    need `--yes`. Database files are never overwritten.
+  - Selective restore: `--source <name>` and `--include <path>` (relative
+    to the source; absolute and `..` paths are refused). A selective
+    file restore stages only the selected paths.
+  - Destination validation: `/`, the state directory and a local
+    repository are refused as destinations, and a target inside a
+    backed-up source is refused.
+  - The history records `restore-preview`, and a restore's counts,
+    overwrite policy, selection, first conflicts and, with `--verify`,
+    level 5 when a SQLite copy passed `integrity_check`.
+- **Retention names its policy.** Each `backup prune` decision has a
+  `policy` field, the text form prints each policy's rules and the
+  deciding policy, and the history records the snapshots the preview
+  would forget and the apply forgot.
 - **`vaultline config migrate`** converts a 2.x (version 1) file:
   preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
   ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
   validate` is `vaultline validate`.
 
 ### Changed
+- **A restore that would overwrite a file is refused before anything is
+  restored** (2.x failed part-way). `restore --dry-run` now reads the
+  repository, takes the state lock and is recorded. `backup prune` text
+  lines gain the policy column
+  ([docs/migration-3.0.md](docs/migration-3.0.md#7-restore-plans-before-it-writes)).
 - **`vaultline status` exits 10, 11 or 12** when health is WARN, FAIL or
   UNKNOWN. In 2.x it exited 0 whenever it could read the files. A state
   file that cannot be read is now an UNKNOWN reason, not an error. The

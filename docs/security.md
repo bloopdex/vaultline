@@ -106,7 +106,13 @@ threat → boundary → defense → status.
   overwrite files at `--target`; promotion opens every file create-new,
   never writes through a dangling symlink, refuses a symlinked source
   root, and drops setuid/setgid/sticky bits; and a restore whose engine
-  reported data errors fails before promoting anything.
+  reported data errors fails before promoting anything. Since 3.0 a
+  procedure restore plans every destination first and refuses before
+  restoring anything when a file exists, a link or non-directory stands
+  on the way, or a destination is inside the state directory or the
+  repository; `--overwrite` replaces files by rename (never through a
+  link) and needs `--yes`. The guarantees and their tests are listed in
+  [restore.md](restore.md#the-guarantees-and-their-tests).
 
 ## Subprocess safety
 

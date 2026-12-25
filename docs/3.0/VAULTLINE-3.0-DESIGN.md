@@ -752,6 +752,20 @@ recorded 0.17.1 and 0.20.0 output, and a drill-record test.
 **Migration.** `--dry-run` keeps working as an alias. The default is
 unchanged.
 
+**Implementation note (Phase 6).** The preview is not built on `restic
+restore --dry-run`. Vaultline restores into an empty staging directory
+and then promotes into the procedure's targets (through the path map),
+so restic's overwrite logic never sees the destinations, and a dry run
+into staging reports every item as `restored`. The preview instead
+lists the snapshot (`restic ls --json`, which every supported version
+prints alike) and classifies each destination in Vaultline. The restore
+computes the same plan and promotes exactly its entries, checking each
+again before writing it, so the preview-equals-execution guarantee
+holds by construction and is tested. `--overwrite` and the conflict
+rules are Vaultline's, not restic's. Selective restore still passes
+`--include` to restic, in `\C\...` form on Windows (the `/C/...` form
+matches nothing on 0.20.0). Drills are not implemented.
+
 **Definition of Done.** Every guarantee in the table has its test in
 CI on both platforms (symlink tests: unix and elevated Windows). The
 preview output is documented in `cli.md`.

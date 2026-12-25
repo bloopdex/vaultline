@@ -237,35 +237,55 @@ named by id is handled with its own policy's components and settings;
 ### `vaultline restore`
 
 ```
-vaultline restore <snapshot> [--config <path>] [--policy <name>] [--target DIR] [--dry-run] [--verify] [--json] [--path-map from=to]...
-vaultline restore latest --from-engine [--target DIR] [--dry-run]
+vaultline restore <snapshot> [--config <path>] [--policy <name>] [--target DIR] [--preview]
+                  [--overwrite never|if-newer|always] [--yes] [--source NAME [--include PATH]...]
+                  [--verify] [--json] [--path-map from=to]...
+vaultline restore latest --from-engine [--target DIR] [--preview]
 ```
 
-Executes the definition's ordered restore procedure for the snapshot:
+Executes the definition's ordered restore procedure for the snapshot.
+How it decides what to write is in [restore.md](restore.md):
 
-1. the snapshot is restored by restic into a staging area under the
-   target (`.vaultline/<id>/`),
-2. each procedure step promotes content into its declared destination:
-   `restore_files` copies (directories created, **existing files never
-   overwritten** — a collision is an error naming the file),
+1. it plans every destination (create, overwrite, skip or conflict)
+   from the snapshot listing, and refuses a plan with a conflict, or
+   with overwrites and no `--yes`, before writing anything;
+2. the snapshot is restored by restic into a staging area under the
+   target (`.vaultline/<id>/`);
+3. each procedure step promotes content into its declared destination:
+   `restore_files` promotes exactly the plan's entries,
    `restore_database` runs the engine's restore tool (pg_restore /
    mysql / a SQLite file placement), `restore_volume` copies the
-   volume's bytes, `wait_healthy` polls the health endpoint,
-3. `--verify` then runs the restore-side checks (SQLite
+   volume's bytes, `wait_healthy` polls the health endpoint;
+4. `--verify` then runs the restore-side checks (SQLite
    integrity_check against the RESTORED copy placed at the step's
    target — never the live definition path; server engines get an
    honest success note, their semantic rehearsal is L5/L6).
 
+| Flag | Meaning |
+|---|---|
+| `--preview` (or `--dry-run`) | print the plan and write nothing; recorded as `restore-preview` |
+| `--overwrite never` | the default: an existing file at a destination refuses the restore |
+| `--overwrite if-newer` | replace an existing file when the snapshot's copy is newer, keep it otherwise |
+| `--overwrite always` | replace existing files |
+| `--yes` | confirm the overwrites the plan shows (required when there are any; exit 2 otherwise) |
+| `--source NAME` | run only the steps restoring that source, volume or database (no `wait_healthy`) |
+| `--include PATH` | with `--source`: only this path inside the source, relative to it (repeatable) |
+
 The default target is `./vaultline-restore` — never the live paths
-unless the procedure declares them. `--dry-run` prints the plan (with
-each mapped target shown explicitly) and writes nothing. `--verify`
-also runs the definition's app checks against the target (same
-environment contract as L6).
+unless the procedure declares them. The preview prints the steps (with
+each mapped target shown explicitly), the counts, and each conflict,
+overwrite and skip. It needs restic and the repository, and takes the
+state lock. `--verify` also runs the definition's app checks against the
+target (same environment contract as L6).
+
+Refused before anything runs (exit 2): a target or destination that is
+the filesystem root, inside the state directory or inside a local
+repository; a target inside a backed-up file source; an absolute or
+`..` `--include`; `--include` without `--source`.
 
 A restore that stops part-way explains itself (ADR-007): the error
 carries the retry guidance — earlier steps may have promoted content,
-vaultline never overwrites, so retry into a fresh target or remove the
-promoted content first.
+so retry into a fresh target or remove the promoted content first.
 
 Cross-platform restore (ADR-008): `--path-map from=to` (repeatable)
 merges after the configuration's own `path_map` entries; the longest
@@ -278,8 +298,9 @@ interpretation.
 the WHOLE engine snapshot lands in the target without the state record
 or the procedure — the selector is `latest`, a full engine id, or a
 unique short prefix. It stages under `<target>/.vaultline/` and promotes
-with the same rule as a procedure restore: an existing file is never
-overwritten (the run fails naming it).
+create-new: an existing file is never overwritten (the run fails naming
+it, part-way). It makes no plan, and `--source`, `--include` and
+`--overwrite` are refused with it (exit 2).
 
 Any restore fails, and promotes nothing, when restic reports a data
 error (an unreadable blob, a corrupt pack). Metadata-only errors —
@@ -318,7 +339,7 @@ vaultline history --config vaultline.yml [--kind <kind>] [--limit <n>] [--json]
 
 The operations recorded for the application, newest first (default
 20). `--kind` keeps one kind: `backup`, `verify`, `prune`,
-`prune-preview`, `restore`, `unlock` or `rebuild`. The format and what
+`prune-preview`, `restore`, `restore-preview`, `unlock` or `rebuild`. The format and what
 each command records are in [history-format.md](history-format.md).
 
 Each operation has a status:
@@ -364,10 +385,16 @@ vaultline backup prune [--config <path>] [--apply] [--json]
 ```
 
 Enforces the retention policy with per-snapshot explanations
-(ADR-005): every recorded snapshot prints KEEP or FORGET with its
-reasons ("among the N most recent snapshots (keep_last)", "newest
-snapshot of YYYY-MM-DD (keep_daily)", …, or "matched no retention
-rule"). **Dry-run by default** — without `--apply` nothing changes.
+(ADR-005). It first prints each policy's rules (`policy nightly:
+keep_daily 14, keep_weekly 8`), then every recorded snapshot as KEEP or
+FORGET, its time, the policy that decided, and its reasons ("among the
+N most recent snapshots (keep_last)", "newest snapshot of YYYY-MM-DD
+(keep_daily)", …, or "matched no retention rule"). `--json` gives each
+decision a `policy` field and adds `policies` (`[{policy, rules}]`).
+**Dry-run by default** — without `--apply` nothing changes. The
+snapshots the preview would forget are exactly the ones `--apply`
+forgets; both are recorded in the history (`snapshot_ids`, and the
+counts `kept`, `forget`, `gone`).
 
 `--apply` cross-checks the engine first (only ids the engine still
 holds are forgotten — never blind), runs `restic forget` for them,
