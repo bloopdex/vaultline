@@ -38,7 +38,7 @@ Until the last 2.x snapshot has aged out of retention, keep a copy of
 ### 1. Install
 
 ```sh
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.0.1/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.1.0/install.sh)"
 ```
 
 Install restic and the dump tools the definition needs (docs/cli.md's

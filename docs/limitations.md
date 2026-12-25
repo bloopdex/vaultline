@@ -9,14 +9,16 @@ hardcoded alpine image, the lock's pid-reuse window, and the
 named-volume proof's CI skip — see the ADR-002 part 3, ADR-007 and
 ADR-008 amendments). What remains:
 
-## The dashboard has no TLS and one operator
+## The dashboard needs a TLS proxy
 
-`vaultline serve` and the dashboard image speak plain HTTP and know one
-token. Remote access needs a reverse proxy with TLS or an SSH tunnel
-([dashboard.md](dashboard.md#remote-access)). Operations show their
-elapsed time and their result, not per-file progress. On Docker Desktop,
-`serve` must listen beyond loopback; CI tests only the Linux
-host-network setup. On Windows a cancelled operation is ended with its
+`vaultline serve` and Vaultline Dashboard speak plain HTTP. The
+dashboard has accounts, roles and sessions, but refuses requests that
+did not come over HTTPS through a trusted reverse proxy (loopback
+excepted), so remote use needs that proxy
+([dashboard.md](dashboard.md#running-it-behind-a-reverse-proxy)).
+`serve` itself still knows one token. Operations show their elapsed
+time and their result, not per-file progress. Notifications are shown
+in the page only; nothing is sent by email or webhook. On Windows a cancelled operation is ended with its
 process tree and cannot record its own interruption; the next command
 records it.
 

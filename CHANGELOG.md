@@ -1,5 +1,24 @@
 # Changelog
 
+Vaultline Dashboard has its own changelog section in its release notes
+([docs/release/dashboard-2.0.0.md](docs/release/dashboard-2.0.0.md)).
+
+## 3.1.0 — 2026-12-25
+
+A minor release for Vaultline Dashboard 2.0:
+[docs/release/3.1.0.md](docs/release/3.1.0.md). No configuration,
+state, history or CLI change.
+
+### Added
+- **`GET /api/v1/apps/<app>/doctor`** in `vaultline serve`: the
+  `vaultline doctor --json` document, read-only, like the other reads.
+  The dashboard's Diagnostics page uses it.
+
+### Changed
+- **The dashboard image is no longer built by a `v*` release.** It is
+  now Vaultline Dashboard, released on its own (`dashboard-v*` tags,
+  ADR-015). The 3.0.x images stay on GHCR.
+
 ## 3.0.1 — 2026-12-25
 
 A patch release: [docs/release/3.0.1.md](docs/release/3.0.1.md). No

@@ -182,14 +182,14 @@ threat → boundary → defense → status.
 - **Threat**: another local user, a web page in the operator's browser
   (CSRF, DNS rebinding) or a network peer drives backups and restores,
   or turns the API into command execution.
-- **Boundary**: `vaultline serve`'s socket and the dashboard image's
-  nginx.
+- **Boundary**: `vaultline serve`'s socket and the dashboard's
+  server.
 - **Defense**: loopback by default; any other address needs
   `--allow-remote`. A 32-byte bearer token from the OS random source,
   in an owner-only file on unix, compared in constant time; no cookies,
   so no CSRF, and no CORS headers. The Host header must be the listen
   address or a `--public-host` (421 otherwise), in `serve` and in the
-  image's nginx. Requests are bounded (16 KiB head, 1 MiB body,
+  dashboard server. Requests are bounded (16 KiB head, 1 MiB body,
   `Content-Length` only, 15 s per request in all, 16 connections). The
   token file must be a regular file owned by the user running `serve`.
   `GET …/config` redacts credentials written inline in URLs. Each operation is a
@@ -208,6 +208,10 @@ threat → boundary → defense → status.
   requests, refused parameters, config-write rules), the parser's unit,
   mutation and fuzz tests, and the CI smoke of the image
   ([dashboard.md](dashboard.md#tests)).
+- **Dashboard 2.0** (ADR-015) replaces the token page: the browser
+  signs in with an account and never sees the token. Its own threat
+  model, defenses and tests are in
+  [dashboard-2/SECURITY.md](dashboard-2/SECURITY.md).
 
 ## Hostile configuration input
 
