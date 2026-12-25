@@ -70,6 +70,11 @@ result that was not observed.
 - **Local run (Windows, restic 0.20.0):** 445 passed, 1 failed
   (`malicious_symlink_does_not_escape`, needs the symlink privilege),
   20 ignored; fmt and clippy clean; links: 0 broken.
+- **CI run 51718685794** (`7989337`): Linux restic 0.17.1, 0.18.1 and
+  0.20.0 476/0/0 each, including `a_2x_install_upgrades_to_3_and_rolls_back`
+  against the 2.0.3 musl binary and the two unix-only mode tests;
+  Windows 446/0/20; the 0.16.4 refusal 1/0/0; dashboard smoke OK under
+  Docker and Podman.
 
 ### 2026-12-25 — Phase 7b: `vaultline serve` and the dashboard image
 
