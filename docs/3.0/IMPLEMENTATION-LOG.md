@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 3.0 complete. **v3.0.0 released 2026-12-25** (`73553d3`, tag `v3.0.0`; record in `docs/release/3.0.0.md`). 3.0.x is in maintenance on `master`.
+- **Phase:** 3.0 complete. **v3.0.1 released 2026-12-25** (`06f7f12`, tag `v3.0.1`; record in `docs/release/3.0.1.md`), after v3.0.0 (`73553d3`). 3.0.x is in maintenance on `master`.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - Git, database and sidecar sources re-read every file on each run
