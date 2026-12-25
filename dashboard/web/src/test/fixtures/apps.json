@@ -1,0 +1,13 @@
+{
+  "apps": [
+    {
+      "config": "/srv/demo/shop.yml",
+      "name": "shop"
+    },
+    {
+      "config": "/srv/demo/blog.yml",
+      "name": "blog"
+    }
+  ],
+  "config_writes": false
+}

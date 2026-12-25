@@ -1,0 +1,99 @@
+# The Dashboard release workflow (ADR-015 §12). A push of a dashboard-v*
+# tag:
+#   1. verifies the tag matches crates/vaultline-dashboard's version,
+#   2. builds the bundle (scripts/build-dashboard.sh: the static musl
+#      binary and the web app) and packs it as a tarball with SHA256SUMS,
+#   3. builds the image from the same bundle, scans it (Trivy), pushes it
+#      to GHCR as <version>, <major>.<minor> and latest, and attests its
+#      build provenance,
+#   4. publishes a GitHub release that is never marked latest, so the
+#      latest release stays the Vaultline CLI's.
+# CI runs the full gates, the image smoke included, on the same tag.
+
+name: dashboard-release
+
+on:
+  push:
+    tags: ['dashboard-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: build, scan, push & publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+      - name: Verify the tag matches the dashboard version
+        run: |
+          tag="${GITHUB_REF_NAME#dashboard-v}"
+          version="$(grep '^version' crates/vaultline-dashboard/Cargo.toml | head -1 | cut -d'"' -f2)"
+          if [ "$tag" != "$version" ]; then
+            echo "the tag ($tag) and the dashboard version ($version) differ — bump crates/vaultline-dashboard/Cargo.toml first"
+            exit 1
+          fi
+          test -f "docs/release/dashboard-$version.md" || { echo "docs/release/dashboard-$version.md is missing"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build the bundle and the tarball
+        run: |
+          name="vaultline-dashboard-$VERSION-x86_64-unknown-linux-musl"
+          sh scripts/build-dashboard.sh "dist/$name"
+          mkdir -p bundle
+          tar -C dist -czf "bundle/$name.tar.gz" "$name"
+          cd bundle
+          sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS
+          cat SHA256SUMS
+      # Trivy, pinned and checksum-verified (not the trivy-action wrapper).
+      # Fixable critical and high findings fail the job.
+      - name: Install Trivy (pinned)
+        run: |
+          curl -fsSLo trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf trivy.tgz -C "$RUNNER_TEMP/trivy" trivy
+          rm trivy.tgz
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - name: Build, scan and push the image
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          minor="${VERSION%.*}"
+          image=ghcr.io/bloopdex/vaultline-dashboard
+          docker build -f dashboard/Containerfile --build-arg VERSION="$VERSION" \
+            -t "$image:$VERSION" -t "$image:$minor" -t "$image:latest" \
+            "dist/vaultline-dashboard-$VERSION-x86_64-unknown-linux-musl"
+          trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress "$image:$VERSION"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$image"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image:$VERSION" | cut -d@ -f2)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/bloopdex/vaultline-dashboard
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Publish the release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" bundle/SHA256SUMS bundle/*.tar.gz \
+            --title "Vaultline Dashboard $VERSION" \
+            --notes-file "docs/release/dashboard-$VERSION.md" \
+            --latest=false

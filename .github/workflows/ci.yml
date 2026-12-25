@@ -2,8 +2,11 @@
 #   build-test: the code gates (fmt / clippy / test) on ubuntu + windows
 #   verify:     the supply-chain gates (cargo vet / cargo deny) + workflow
 #               self-validation, ubuntu only
-#   dashboard:  the dashboard image (ADR-014): built, scanned with Trivy,
-#               and smoke-tested under Docker and Podman against a real
+#   dashboard:  Dashboard 2.0 (ADR-015): the web app's lint, typecheck,
+#               tests and npm audit, browser tests against the real stack
+#               (Playwright, Chromium), then the image built from
+#               scripts/build-dashboard.sh, scanned with Trivy, and
+#               smoke-tested under Docker and Podman against a real
 #               `vaultline serve`, ubuntu only
 # The Docker-gated tests (the container harness, PostgreSQL/MySQL/MariaDB
 # round trips, the sidecar/pause-first volume proofs, the SFTP and
@@ -23,15 +26,15 @@
 # refuses restic below 0.17.1 with exit 8, so that job proves the refusal
 # instead of the suite.
 #
-# Trigger map: pushes to master and v* tags run the full gates; pull requests
-# run the same gates pre-merge.
+# Trigger map: pushes to master, v* tags and dashboard-v* tags run the full
+# gates; pull requests run the same gates pre-merge.
 
 name: CI
 
 on:
   push:
     branches: [master]
-    tags: ['v*']
+    tags: ['v*', 'dashboard-v*']
   pull_request:
 
 permissions:
@@ -217,16 +220,49 @@ jobs:
         run: python scripts/check-workflows.py
 
   dashboard:
-    name: dashboard image (build, Trivy, Docker and Podman smoke)
+    name: dashboard (web checks, image build, Trivy, Docker and Podman smoke)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - name: Install restic and Podman
-        run: sudo apt-get update && sudo apt-get install -y restic podman
-      - name: Build vaultline
-        run: cargo build --locked -p vaultline-cli
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: dashboard/web/package-lock.json
+      - name: Install restic, Podman and musl-tools
+        run: sudo apt-get update && sudo apt-get install -y restic podman musl-tools
+      - name: Web app (lint, typecheck, tests, audit)
+        working-directory: dashboard/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run typecheck
+          npm test
+          npm audit --omit=dev --audit-level=high
+      - name: Build vaultline and the dashboard bundle
+        run: |
+          cargo build --locked -p vaultline-cli -p vaultline-dashboard
+          sh scripts/build-dashboard.sh target/dashboard-dist
+      # The real stack: vaultline serve, vaultline-dashboard and the built
+      # web app (dist/, from the bundle step), in Chromium.
+      - name: Browser tests (Playwright)
+        working-directory: dashboard/web
+        env:
+          VAULTLINE_BIN: ${{ github.workspace }}/target/debug/vaultline
+          VAULTLINE_DASHBOARD_BIN: ${{ github.workspace }}/target/debug/vaultline-dashboard
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-traces
+          path: dashboard/web/test-results
+          if-no-files-found: ignore
       # Trivy, pinned and checksum-verified (not the trivy-action wrapper).
       # Fixable critical and high findings fail the job.
       - name: Install Trivy (pinned)
@@ -238,12 +274,12 @@ jobs:
           rm trivy.tgz
           echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
       - name: Build the image (Docker)
-        run: docker build -f dashboard/Containerfile -t vaultline-dashboard:ci dashboard
+        run: docker build -f dashboard/Containerfile -t vaultline-dashboard:ci target/dashboard-dist
       - name: Scan the image (Trivy)
         run: trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress vaultline-dashboard:ci
       - name: Smoke (Docker)
         run: sh scripts/ci-dashboard-smoke.sh docker vaultline-dashboard:ci target/debug/vaultline
       - name: Build and smoke (Podman)
         run: |
-          podman build -f dashboard/Containerfile -t localhost/vaultline-dashboard:ci dashboard
+          podman build -f dashboard/Containerfile -t localhost/vaultline-dashboard:ci target/dashboard-dist
           sh scripts/ci-dashboard-smoke.sh podman localhost/vaultline-dashboard:ci target/debug/vaultline

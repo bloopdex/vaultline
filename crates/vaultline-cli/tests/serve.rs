@@ -518,6 +518,14 @@ fn a_backup_through_the_api_is_a_cli_backup() {
     );
     let retention = s.get("/api/v1/apps/shop/retention");
     assert_eq!(retention.status, 200);
+    let doctor = s.get("/api/v1/apps/shop/doctor");
+    assert_eq!(doctor.status, 200, "{}", doctor.body);
+    assert_eq!(
+        doctor.body["schema"], "vaultline.doctor/1",
+        "{}",
+        doctor.body
+    );
+    assert!(doctor.body["checks"].is_array(), "{}", doctor.body);
     let config = s.get("/api/v1/apps/shop/config");
     assert_eq!(config.body["validation"]["valid"], true);
 

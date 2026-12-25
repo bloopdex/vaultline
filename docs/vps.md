@@ -15,7 +15,7 @@ timers, and recovering when the VPS itself disappears.
 ## 1. Install
 
 ```sh
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.0.1/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.1.0/install.sh)"
 vaultline version
 ```
 

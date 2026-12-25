@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/vaultline-core", "crates/vaultline-cli"]
+members = ["crates/vaultline-core", "crates/vaultline-cli", "crates/vaultline-dashboard"]
 # The fuzz crate needs nightly libFuzzer — kept out of the stable-rust
 # workspace (built by the fuzz CI job only).
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "3.0.1"
+version = "3.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Mohammed Rami Benhamida"]

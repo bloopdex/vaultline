@@ -1,0 +1,36 @@
+{
+  "applied": false,
+  "exit_code": 0,
+  "kept": 2,
+  "missing": [],
+  "outcome": "success",
+  "plan": [
+    {
+      "action": "keep",
+      "policy": "default",
+      "reasons": [
+        "among the 3 most recent snapshots (keep_last)"
+      ],
+      "snapshot_id": "shop-1798210807-0c6b40ac",
+      "timestamp": "2026-12-25T15:00:12.875299700Z"
+    },
+    {
+      "action": "keep",
+      "policy": "default",
+      "reasons": [
+        "among the 3 most recent snapshots (keep_last)",
+        "newest snapshot of 2026-12-25 (keep_daily)"
+      ],
+      "snapshot_id": "shop-1798210826-1e2315b8",
+      "timestamp": "2026-12-25T15:00:29.058959900Z"
+    }
+  ],
+  "policies": [
+    {
+      "policy": "default",
+      "rules": "keep_last 3, keep_daily 7"
+    }
+  ],
+  "schema": "vaultline.backup-prune/1",
+  "to_forget": 0
+}

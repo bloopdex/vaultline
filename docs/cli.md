@@ -650,7 +650,7 @@ invalid one, or two naming the same application, exit 2.
   verification changes only.
 
 The API, its limits and what the token allows are in
-[dashboard.md](dashboard.md#the-api).
+[dashboard.md](dashboard.md#the-serve-api).
 
 ## Global flags
 

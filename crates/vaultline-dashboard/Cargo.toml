@@ -1,0 +1,36 @@
+[package]
+name = "vaultline-dashboard"
+# The dashboard has its own version line (ADR-015 decision 12).
+version = "2.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The optional Vaultline dashboard server: accounts, sessions and roles in front of `vaultline serve`"
+
+[[bin]]
+name = "vaultline-dashboard"
+path = "src/main.rs"
+
+[dependencies]
+argon2 = "0.6.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+getrandom = "0.4.3"
+hmac = "0.13.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+vaultline-core = { path = "../vaultline-core" }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.189"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+tempfile = "3"

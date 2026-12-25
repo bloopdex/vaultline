@@ -22,6 +22,10 @@ The documentation tree, organized by concern.
   configuration & templates)
 - [release/RELEASE-CHECKLIST.md](release/RELEASE-CHECKLIST.md) — the
   reproducible release procedure (tag-driven, checksummed, smoke-tested)
+- [release/3.1.0.md](release/3.1.0.md) — the 3.1.0 release notes (the
+  `doctor` API endpoint)
+- [release/dashboard-2.0.0.md](release/dashboard-2.0.0.md) — the
+  Vaultline Dashboard 2.0.0 release notes
 - [release/3.0.1.md](release/3.0.1.md) — the 3.0.1 release notes (restore
   ownership fix)
 - [release/3.0.0.md](release/3.0.0.md) — the 3.0.0 release notes
@@ -63,9 +67,13 @@ The documentation tree, organized by concern.
 - [credentials.md](credentials.md) — the four secret sources
   (environment, systemd credential, file, command), the one-source
   rule, systemd units and the 0.8.0–2.0.0 password disclosure
-- [dashboard.md](dashboard.md) — the optional dashboard image and
-  `vaultline serve`: running both, what the token allows, removal, and
-  the API reference
+- [dashboard.md](dashboard.md) — `vaultline serve` and the optional
+  Vaultline Dashboard 2.0: installing, configuring, the first
+  administrator, roles, sessions, the dashboard's database, upgrade,
+  removal, and serve's API reference
+- [dashboard-2/](dashboard-2/) — Dashboard 2.0's assessment, API
+  contract ([API.md](dashboard-2/API.md)) and security model
+  ([SECURITY.md](dashboard-2/SECURITY.md))
 - [restore.md](restore.md) — how a restore plans and writes: the
   preview, overwrite policies, selective restore, refused destinations,
   the guarantees and their tests.

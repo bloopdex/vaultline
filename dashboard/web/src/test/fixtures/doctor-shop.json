@@ -1,0 +1,48 @@
+{
+  "checks": [
+    {
+      "detail": "shop: 2 source(s), 0 database(s), 0 volume(s), verification L3",
+      "name": "config",
+      "status": "ok"
+    },
+    {
+      "detail": "restic 0.20.0 compiled with go1.27.4 on linux/amd64",
+      "name": "restic",
+      "status": "ok"
+    },
+    {
+      "detail": "readable; 4 snapshot record(s)",
+      "name": "state",
+      "status": "ok"
+    },
+    {
+      "detail": "available: environment variable RESTIC_PASSWORD_SHOP (commands are not run)",
+      "name": "credentials",
+      "status": "ok"
+    },
+    {
+      "detail": "repository reachable; 2 engine snapshot(s)",
+      "name": "storage",
+      "status": "ok"
+    },
+    {
+      "detail": "7 operation(s) recorded",
+      "name": "history",
+      "status": "ok"
+    },
+    {
+      "detail": "not behind the latest history entry (2026-12-25T15:01:04.207+00:00)",
+      "name": "clock",
+      "status": "ok"
+    },
+    {
+      "detail": "2 recorded; 0 pruned by applied runs",
+      "name": "snapshots",
+      "status": "ok"
+    }
+  ],
+  "exit_code": 0,
+  "healthy": true,
+  "outcome": "success",
+  "schema": "vaultline.doctor/1"
+}

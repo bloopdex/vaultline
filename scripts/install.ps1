@@ -11,7 +11,7 @@
 # The release base is the repository's published release downloads;
 # -ReleaseBase overrides it (mirrors, self-hosted proxies).
 param(
-    [string]$Version = "3.0.1",
+    [string]$Version = "3.1.0",
     [string]$ReleaseBase = "https://github.com/bloopdex/vaultline/releases/download"
 )
 

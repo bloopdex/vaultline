@@ -1,0 +1,97 @@
+{
+  "application": "shop",
+  "exit_code": 11,
+  "health": {
+    "offline": false,
+    "policies": [
+      {
+        "last_backup": {
+          "at": "2026-12-25T15:00:31.421Z",
+          "op": "20261225T150030.337Z-2380-b044",
+          "outcome": "failed"
+        },
+        "last_check": {
+          "at": "2026-12-25T15:00:30.085Z",
+          "level": 3,
+          "level_meaning": "snapshot metadata verified",
+          "op": "20261225T150029.318Z-14844-2ade",
+          "outcome": "success",
+          "snapshot_ids": [
+            "shop-1798210826-1e2315b8"
+          ]
+        },
+        "last_successful_backup": {
+          "at": "2026-12-25T15:00:29.063Z",
+          "level": 2,
+          "level_meaning": "repository integrity verified (restic check)",
+          "op": "20261225T150026.450Z-31940-1f19",
+          "outcome": "success",
+          "snapshot_ids": [
+            "shop-1798210826-1e2315b8"
+          ]
+        },
+        "last_verified": {
+          "at": "2026-12-25T15:00:30.085Z",
+          "level": 3,
+          "level_meaning": "snapshot metadata verified",
+          "op": "20261225T150029.318Z-14844-2ade",
+          "outcome": "success",
+          "snapshot_ids": [
+            "shop-1798210826-1e2315b8"
+          ]
+        },
+        "missed_runs": 0,
+        "policy": "default",
+        "reasons": [
+          {
+            "code": "backup-failed",
+            "message": "the latest backup failed at 2026-12-25 15:00:31.421 UTC (credentials: the repository password was rejected — check its source (application.storage.password_env, _credential, _file or _command))",
+            "state": "fail"
+          }
+        ],
+        "recoverable": "yes",
+        "recoverable_reason": "snapshot shop-1798210826-1e2315b8 is in the repository and describes itself",
+        "state": "fail"
+      }
+    ],
+    "reasons": [],
+    "state": "fail"
+  },
+  "operations": {
+    "last_prune_at": null,
+    "prune_runs": 0
+  },
+  "outcome": "success",
+  "retention": {
+    "policy": {
+      "keep_daily": 7,
+      "keep_last": 3,
+      "keep_monthly": 0,
+      "keep_weekly": 0,
+      "keep_yearly": 0
+    },
+    "projected_forgettable": 0,
+    "projected_kept": 2
+  },
+  "schedules": {
+    "backup": {
+      "cron": "30 2 * * *",
+      "next": "\"30 2 * * *\" — next occurrence 2026-12-26T02:30:00+00:00"
+    },
+    "verification": {
+      "cron": "0 4 * * 0",
+      "last_run_at": null,
+      "next": "\"0 4 * * 0\" — next occurrence 2026-12-27T04:00:00+00:00"
+    }
+  },
+  "schema": "vaultline.status/1",
+  "snapshots": {
+    "last_backup_at": "2026-12-25T15:00:29.058959900Z",
+    "latest_id": "shop-1798210826-1e2315b8",
+    "latest_verification_level": 3,
+    "policy_verification_level": 3,
+    "pruned": 0,
+    "recorded": 2
+  },
+  "storage": "local"
+}
