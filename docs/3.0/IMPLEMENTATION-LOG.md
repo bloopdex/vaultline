@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 7 done (PR #20 `1e82c76`, PR #21 `e93254a`). Phase 8 (security review, upgrade test, docs set) in review on `feat/3.0-phase8`. Phase 9 (performance, release) next.
+- **Phase:** 8 done (PR #22, `2fd3ce5`). Phase 9 (performance, 3.0.0 release) in review on `feat/3.0-release`.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,45 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 9: performance and the 3.0.0 release commit
+
+- **Measured** (`scripts/perf/e2e.py`, `scripts/perf/parent.py`;
+  results in `docs/benchmarks/3.0-end-to-end.md`; Windows, restic
+  0.20.0, local repository). Incremental backup medians: raw restic
+  0.97 s, 2.0.3 1.27 s, 3.0 2.59 s. `status --offline` 0.011 s;
+  `status` 0.63 s (11 snapshots) and 0.68 s (41). `state rebuild` 8.0 s
+  for 11 snapshots and 19.8 s for 41, about 0.39 s per snapshot.
+- **The 1.3 s backup overhead**, traced with a logging restic wrapper:
+  two restic calls 2.0.3 does not make, the interrupted-run listing
+  (ADR-012) and the manifest read-back `dump`, each about 0.56 s. Kept:
+  both are safety checks.
+- **Defect found and fixed:** the manifest was staged in a new
+  temporary directory each run, so restic never found a parent and
+  re-read every file (`files_new` = the whole dataset each run). The
+  regression test `a_second_backup_has_the_first_as_its_parent` failed
+  first ("the path set changed between runs"). Fix: a fixed stage,
+  `<state_dir>/manifest-stage/<app>/<policy>`, removed after the run.
+  On a warm cache the re-read was not measurable in wall time (500 MiB:
+  2.64 s before and after). Git, database and sidecar staging still
+  use temporary directories (since 2.x, checked with a SQLite source);
+  recorded in limitations.md, not changed this late.
+- **Microbenchmarks** (`scripts/bench-check.py`): all within threshold.
+- **Version 3.0.0:** `Cargo.toml`, `Cargo.lock`, the installers'
+  default version, CHANGELOG `3.0.0 — 2026-12-25`, release notes
+  `docs/release/3.0.0.md`, README and install docs.
+- **Gates (local, Windows):** fmt, clippy `-D warnings`, `cargo vet`,
+  `cargo deny` (advisories, bans, licenses, sources ok), workflow
+  validation (3 files OK), `git diff --check`, links 0 broken; tests
+  446 passed, 1 failed (`malicious_symlink_does_not_escape`, needs the
+  symlink privilege), 20 ignored. `scripts/release.ps1`: bundle built,
+  `vaultline 3.0.0`, template round trip valid.
+- **CI run 51724516920** (`147b9c9`): Linux restic 0.17.1, 0.18.1 and
+  0.20.0 477/0/0 each (the upgrade test and
+  `a_second_backup_has_the_first_as_its_parent` included); Windows
+  447/0/20; the 0.16.4 refusal 1/0/0; supply chain and workflow
+  validation green; dashboard Trivy gate and smoke OK under Docker and
+  Podman.
 
 ### 2026-12-25 — Phase 8: security review, upgrade test, docs set
 
