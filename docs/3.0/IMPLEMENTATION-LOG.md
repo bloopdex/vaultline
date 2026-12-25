@@ -18,6 +18,18 @@ result that was not observed.
 
 ## Log
 
+### 2026-12-25 — 3.0.1: restores keep owners and directory modes
+
+A production migration from 2.0.0 to 3.0.0 found the defect: its weekly
+isolated restore test failed because a restored `mysql-init` directory
+came back `0700 root`. Both restore paths have promoted from staging
+since `681a442` (v2.0.1) without owners or directory modes. The
+regression test `restores_keep_the_recorded_owner_and_directory_modes`
+was pushed alone and failed on all three Linux jobs (run 51794485097).
+The fix passes: run 51796630141 (Linux 478/0/0 ×3, Windows 447/0/20).
+Record: `docs/release/3.0.1.md`. The 2.0.x line is affected and not
+changed.
+
 ### 2026-12-25 — v3.0.0 published
 
 - PR #23 merged as `73553d3` (head `a5729ce`, all 7 checks green).
