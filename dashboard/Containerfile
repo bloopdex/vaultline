@@ -1,36 +1,42 @@
-# The optional Vaultline dashboard (ADR-014 §8): static HTML, CSS and
-# JavaScript served by nginx as an unprivileged user. The image holds no
-# Vaultline binary, no restic, no configuration and no secret. It talks to
-# `vaultline serve` on the host through VAULTLINE_API_URL.
+# Vaultline Dashboard 2.0 (ADR-015): the `vaultline-dashboard` server
+# (accounts, sessions, the web app) as an unprivileged user. The image
+# holds no Vaultline CLI, no restic, no Vaultline configuration and no
+# secret; `vaultline serve`'s token is mounted read-only at run time and
+# never reaches the browser. The build context is the output of
+# scripts/build-dashboard.sh:
 #
-#   docker build -f dashboard/Containerfile -t vaultline-dashboard dashboard
+#   sh scripts/build-dashboard.sh target/dashboard-dist
+#   docker build -f dashboard/Containerfile -t vaultline-dashboard target/dashboard-dist
 #
 # The base is pinned by digest (Alpine 3.25.1). Its packages are upgraded
 # at build time, so each image carries the fixes published when it was
 # built; CI and the release workflow fail on any fixable critical or high
-# finding (Trivy). A pinned nginx image was tried first: its last build
-# lagged Alpine's fixes by two months (39 fixable findings).
+# finding (Trivy).
 FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="vaultline-dashboard" \
-      org.opencontainers.image.description="Optional dashboard for vaultline serve (static files on unprivileged nginx)" \
+      org.opencontainers.image.description="Optional web dashboard for vaultline serve: accounts, roles, sessions" \
       org.opencontainers.image.source="https://github.com/bloopdex/vaultline" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"
 
-RUN apk upgrade --no-cache && apk add --no-cache nginx gettext-envsubst
+RUN apk upgrade --no-cache && apk add --no-cache tini \
+    && addgroup -S -g 10001 vaultline-dashboard \
+    && adduser -S -D -H -u 10001 -G vaultline-dashboard vaultline-dashboard \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/vaultline-dashboard
 
-COPY nginx/nginx.conf /etc/nginx/nginx.conf
-COPY nginx/default.conf.template /etc/vaultline-dashboard/default.conf.template
-COPY entrypoint.sh /usr/local/bin/vaultline-dashboard
-COPY site/ /usr/share/vaultline-dashboard/
+COPY vaultline-dashboard /usr/local/bin/vaultline-dashboard
+COPY web/ /usr/share/vaultline-dashboard/web/
+COPY LICENSE README.md /usr/share/doc/vaultline-dashboard/
 
-ENV VAULTLINE_DASHBOARD_LISTEN="127.0.0.1:8080" \
-    VAULTLINE_DASHBOARD_HOSTS="localhost 127.0.0.1" \
-    VAULTLINE_API_URL="http://127.0.0.1:8737"
+ENV VAULTLINE_DASHBOARD_LISTEN="0.0.0.0:8080" \
+    VAULTLINE_DASHBOARD_DATA="/var/lib/vaultline-dashboard" \
+    VAULTLINE_API_URL="http://127.0.0.1:8737" \
+    VAULTLINE_API_TOKEN_FILE="/run/secrets/vaultline-api-token"
 
-# Alpine's nginx package's unprivileged user.
-USER nginx
+USER 10001:10001
+VOLUME /var/lib/vaultline-dashboard
 EXPOSE 8080
-ENTRYPOINT ["/bin/sh", "/usr/local/bin/vaultline-dashboard"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/vaultline-dashboard"]
+CMD ["serve"]
