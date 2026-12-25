@@ -326,6 +326,23 @@ Other limits of the plan:
   (or returned by a configured command) is also accepted. Both are
   controlled by the host's administrator.
 
+## Git, database and sidecar sources re-read every file on each run
+
+- **What is missing**: restic's parent-snapshot shortcut for
+  applications with a git mirror, a database or a sidecar-captured
+  volume.
+- **Why**: those sources are staged in a new temporary directory on
+  each run, so the snapshot's path set differs every time and restic
+  finds no parent. It then reads and hashes every file again, including
+  the file sources. Deduplication still applies: nothing is stored
+  twice, but backup time grows with the total size, not the change.
+  This has been so since 2.x. The manifest staging path, which 3.0 adds
+  to every snapshot, is fixed per application and policy.
+- **What happens instead**: each backup takes as long as a first
+  backup's read pass.
+- **How to avoid it**: put large file trees in an application of their
+  own, without git, database or sidecar sources.
+
 ## Git mirrors carry the remote URL into the snapshot
 
 - **What is missing**: stripping credentials from a mirrored remote.

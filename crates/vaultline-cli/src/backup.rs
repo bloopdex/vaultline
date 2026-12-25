@@ -1304,7 +1304,7 @@ fn backup_group(
         restore_metadata: restore_metadata.clone(),
     };
     let manifest_bytes = manifest.to_bytes();
-    let manifest_stage = stage_manifest(&manifest_bytes)?;
+    let manifest_stage = stage_manifest(state_dir, &app.name, &app.policy, &manifest_bytes)?;
     let manifest_snapshot_path = crate::restore::snapshot_path_of(
         &manifest_stage
             .path()
@@ -1486,16 +1486,43 @@ fn backup_group(
 
 /// Write the manifest into a fresh staging directory that joins the
 /// backup paths (kept alive by the caller until restic finishes).
-fn stage_manifest(bytes: &[u8]) -> Result<TempDir> {
+/// The manifest's staging directory, removed when the run ends.
+struct ManifestStage(PathBuf);
+
+impl ManifestStage {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ManifestStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Stage the manifest at the same path on every run of this application
+/// and policy (inside the owner-only state directory, which the state lock
+/// guards), so the backup's path set is stable and restic finds the
+/// previous snapshot as its parent instead of re-reading every file.
+fn stage_manifest(
+    state_dir: &Path,
+    app: &str,
+    policy: &str,
+    bytes: &[u8],
+) -> Result<ManifestStage> {
     let io = |e: std::io::Error| {
         VaultlineError::with_source(ErrorKind::Io, "cannot stage the snapshot manifest", e)
     };
-    let stage = tempfile::Builder::new()
-        .prefix("vaultline-manifest-")
-        .tempdir()
-        .map_err(io)?;
+    let stage = ManifestStage(state_dir.join("manifest-stage").join(app).join(policy));
+    // A run that was killed leaves its stage behind: start empty.
+    match std::fs::remove_dir_all(stage.path()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+        _ => {}
+    }
     let path = stage.path().join(MANIFEST_RELATIVE_PATH);
-    std::fs::create_dir_all(path.parent().expect("has a parent")).map_err(io)?;
+    vaultline_core::state::create_owner_only_dir(path.parent().expect("has a parent"))
+        .map_err(io)?;
     std::fs::write(&path, bytes).map_err(io)?;
     Ok(stage)
 }

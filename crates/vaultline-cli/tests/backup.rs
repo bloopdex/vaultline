@@ -522,3 +522,40 @@ fn an_unreadable_source_file_is_an_incomplete_backup_not_a_missing_repository() 
         "the recorded snapshot is the engine's"
     );
 }
+
+/// Each run backs up the same set of paths, so restic finds the previous
+/// snapshot as its parent and skips unchanged files. A per-run manifest
+/// path (3.0 before release) made every run re-read every file.
+#[test]
+fn a_second_backup_has_the_first_as_its_parent() {
+    if restic_bin().is_none() {
+        skip("restic not available (VAULTLINE_RESTIC_BIN or PATH)");
+        return;
+    }
+    let fixture = Fixture::new();
+    for _ in 0..2 {
+        vaultline()
+            .args(["backup", "run", "--config"])
+            .arg(&fixture.config)
+            .env("VAULTLINE_TEST_PASSWORD", "test-password")
+            .env("VAULTLINE_STATE_DIR", fixture._dir.path().join("state"))
+            .assert()
+            .success();
+    }
+    let out = fixture.restic(&["snapshots", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let snapshots: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(snapshots.len(), 2, "{snapshots:?}");
+    assert_eq!(
+        snapshots[0]["paths"], snapshots[1]["paths"],
+        "the path set changed between runs"
+    );
+    assert_eq!(
+        snapshots[1]["parent"], snapshots[0]["id"],
+        "restic did not use the first snapshot as the parent"
+    );
+}

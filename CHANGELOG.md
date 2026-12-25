@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased (3.0)
+## 3.0.0 — 2026-12-25
 
-Development of 3.0 on `master`. The design is in `docs/3.0/`.
+The first 3.0 release. Release notes:
+[docs/release/3.0.0.md](docs/release/3.0.0.md); upgrading:
+[docs/migration-3.0.md](docs/migration-3.0.md). The design is in
+`docs/3.0/`. The 2.0.x line continues on `release/2.0.x`.
 
 ### Breaking
 - **restic 0.17.1 or newer is required.** An older restic is refused
@@ -174,6 +177,13 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   is unchanged.
 - Snapshot ids are fixed before capture (`<app>-<unix time>-<8 hex>`),
   because the manifest carries them. Ids stay opaque.
+
+- The manifest is staged at a fixed path per application and policy
+  (`<state_dir>/manifest-stage/…`), so restic finds the previous
+  snapshot as parent and skips unchanged files. Development builds
+  staged it in a new temporary directory each run, which made every
+  backup re-read every file. The first 3.0 backup after an upgrade from
+  2.x has no parent (its path set is new) and reads everything once.
 
 ### Security
 

@@ -10,9 +10,8 @@ compression, or encryption.
 
 ## Getting started
 
-1. **Install** — see [docs/install.md](docs/install.md). The prebuilt
-   binaries are the 2.0.x releases; 3.0, which this README describes, is
-   not released yet, so build it from source: `cargo build --release`.
+1. **Install** — a prebuilt binary ([docs/install.md](docs/install.md)),
+   or build from source: `cargo build --release`.
    It needs restic 0.17.1 or newer
    ([docs/restic-compatibility.md](docs/restic-compatibility.md)).
 
@@ -188,7 +187,7 @@ What is missing, and what happens instead, is recorded in
 
 ## Install
 
-> **Security: run 2.0.1 or later (current: 2.0.3).** Every release
+> **Security: run 2.0.1 or later (current: 3.0.0; 2.0.x: 2.0.3).** Every release
 > before 2.0.1 can print the repository password when the repository is
 > locked or the password is wrong. Check your logs and rotate if needed:
 > [security advisory](docs/security-advisory-2.0.1.md). 2.0.1 also
@@ -204,19 +203,20 @@ installers, `docs/release/RELEASE-CHECKLIST.md` documents the pipeline):
 ```sh
 # Linux x86_64 — downloads the static musl binary, verifies SHA-256,
 # installs to ~/.local/bin/vaultline
-sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v2.0.3/install.sh)"
+sh -c "$(curl -fsSL https://github.com/bloopdex/vaultline/releases/download/v3.0.0/install.sh)"
 
 # or a pinned version / mirror
-sh scripts/install.sh 2.0.3
+sh scripts/install.sh 3.0.0
 ```
 
 ```powershell
 # Windows x86_64 — same contract, installs under %LOCALAPPDATA%\Programs
-powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 2.0.3
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 3.0.0
 ```
 
-These install the 2.0.3 release. 3.0 is not released yet: build it
-from source until it is. The full page, with uninstalling, is
+These install 3.0.0; name `2.0.3` to stay on the 2.0.x line, and read
+[docs/migration-3.0.md](docs/migration-3.0.md) before upgrading. The
+full page, with uninstalling, is
 [docs/install.md](docs/install.md).
 
 The runtime requirement is a restic binary — 0.17.1 or newer for 3.0;

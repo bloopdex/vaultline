@@ -12,10 +12,11 @@ what each snapshot holds and how to restore it. The design record is
   deduplicated, verified by `restic check` and forgotten together with
   its snapshot, like everything else restic stores.
 - **Its path in the snapshot** is the staging directory's absolute path
-  on the backup host, for example
-  `/tmp/vaultline-manifest-AbC123/.vaultline/manifest.json`. On Windows
-  it is restic's form, `/C/Users/…/.vaultline/manifest.json`. The
-  `vl-manifest` tag records it.
+  on the backup host: `<state_dir>/manifest-stage/<app>/<policy>/.vaultline/manifest.json`,
+  the same on every run so that restic finds the previous snapshot as
+  the parent and skips unchanged files. On Windows it is restic's form,
+  `/C/Users/…/.vaultline/manifest.json`. The `vl-manifest` tag records
+  it. The staging directory is removed when the run ends.
 
 ## Tags
 
