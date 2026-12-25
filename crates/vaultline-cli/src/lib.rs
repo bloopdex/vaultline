@@ -39,7 +39,7 @@ pub fn run(cli: cli::Cli) -> i32 {
     if json {
         println!("{}", output::document(command, data, result.as_ref().err()));
     }
-    result.map_or_else(|e| e.exit_code(), |()| 0)
+    result.map_or_else(|e| e.exit_code(), |()| output::success_code())
 }
 
 fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {

@@ -7,7 +7,7 @@ result that was not observed.
 
 ## Current state
 
-- **Phase:** 3b done (PR #16, `4c464d2`). Phase 4 (bounded execution) in review on `feat/3.0-phase4`. Phase 5 (verification and health) next.
+- **Phase:** 4 done (PR #17, `5d531ae`). Phase 5 (verification and health) in review on `feat/3.0-phase5`. Phase 6 (restore and retention) next.
 - **Branches:** 3.0 work happens on `master`, through PRs. The 2.0.x line is `release/2.0.x` (latest `v2.0.3`).
 - **Open risks:**
   - GHCR package visibility for the dashboard image. A first push may
@@ -18,6 +18,101 @@ result that was not observed.
     container tests run in CI only.
 
 ## Log
+
+### 2026-12-25 — Phase 5: verification and health
+
+- **`vaultline-core::health`** (new, pure). It takes history
+  operations, the policy's schedules, the recorded snapshots, the
+  running op and a repository reconciliation, and returns a state
+  (OK/WARN/FAIL/UNKNOWN) with reasons, each carrying a stable `code`.
+  - **Rules:** DESIGN D-7 plus §12.4: a failed backup or verification
+    is FAIL; a missed run is WARN, and two are FAIL; an incomplete,
+    interrupted or completeness-unknown backup is WARN; an overdue
+    verification is WARN; no backup is UNKNOWN.
+  - **App-level reasons**, added in the CLI:
+    - unreadable state or history is UNKNOWN;
+    - skipped history lines, a pending reclamation and a stale state
+      lock are WARN.
+  - **Missed runs** are counted from the last backup that made a
+    snapshot, with a 15-minute grace, in UTC. A run that failed counts
+    as missed, following D-7's "no successful backup since two expected
+    fires". A running backup covers its own fire.
+  - **`recoverable`** follows §1 and §12.4. `yes` needs the latest
+    success's snapshot, or a later one of the policy, listed and tagged
+    `vaultline`, and no failed verify of it since. `--offline` or a
+    failed listing gives `unknown`, and so does a 2.x snapshot without a
+    manifest. `no` means gone, a failed verify, or no success.
+- **`status`.**
+  - It computes health per policy view, plus the app-level reasons. It
+    makes one `restic snapshots --no-lock` call (readers never lock,
+    §3.3), skipped by `--offline`.
+  - Exits 0, 10, 11 or 12 through `output::set_exit_code`: the document
+    has `outcome: success` and `exit_code` equal to the process status.
+  - An unreadable state is an UNKNOWN reason, not an abort (§12.9).
+  - The 2.x JSON fields are unchanged; `health` is added. The text form
+    prints the health, the reasons, and last backed up / last verified /
+    last check / recoverable per policy.
+- **`doctor`** gains checks for:
+  - history (readable, damage, the directory writable via a temp file);
+  - the clock, which errors more than 5 minutes behind the latest
+    history entry;
+  - the systemd version (Linux), noting encrypted credentials from 250;
+  - `units` (Linux): `timer::unit_drift` compares the installed units
+    with what `timer install` would write now.
+
+  Every detail passes through `history::redact`.
+- **Not done, with the reason** (also in health.md):
+  - no "recommended restic version" WARN: 0.17.1 is the only threshold,
+    and below it every command refuses (§9);
+  - no notification mechanism: use the exit code, or a post hook;
+  - no restic repository-lock check: an extra engine call, and it shows
+    as `lock-busy`;
+  - the D-7 "every secret source resolves for the timer's user" stays
+    the existing env-file check, until the D-6 credential sources land
+    in Phase 7.
+- **Tests:**
+  - `health` units:
+    - the rule table, 12 rows;
+    - DST in UTC (Europe 2026-03-29, US 2026-03-08 and 2026-11-01);
+    - the running-backup fire;
+    - overdue verification;
+    - last backup/verified/check kept separate;
+    - every `recoverable` branch;
+    - rebuilt completeness;
+    - the worst order and the exit codes.
+  - `ops` units: systemd version parsing, history damage, the clock, and
+    an unwritable history directory (unix).
+  - `timer`: unit drift.
+  - `tests/health.rs`:
+    - UNKNOWN, then OK and recoverable, then `--offline`;
+    - a failed verification turns status FAIL (exit 11) and not
+      recoverable;
+    - the leak test on `status --json` and `doctor --json`: a hostile
+      password, raw, JSON-escaped and percent-encoded in both cases,
+      across four fixtures.
+- **Local result** (Windows, restic 0.20.0, `VAULTLINE_TEST_REQUIRE=1`):
+  395 passed, 1 failed (`malicious_symlink_does_not_escape`, the symlink privilege), 19 ignored. clippy `-D warnings` clean.
+- **Docs:** health.md (new), cli.md, exit-codes.md (only `storage-io`
+  and `network` are still reserved), migration-3.0.md §6, index.md,
+  testing.md, CHANGELOG.
+- **CI** (PR #18, run 51694404507, `1bd40e8`, all 6 checks green on
+  the first run):
+
+  | Job | Passed | Failed | Ignored |
+  |---|---|---|---|
+  | Linux, restic 0.17.1 | 420 | 0 | 0 |
+  | Linux, restic 0.18.1 | 420 | 0 | 0 |
+  | Linux, restic 0.20.0 | 420 | 0 | 0 |
+  | Windows | 396 | 0 | 19 |
+  | Linux, restic 0.16.4 refusal | 1 | 0 | 0 |
+
+  - The leak test, the failed-verification test and the
+    unwritable-history test ran "ok" in all three Linux jobs. The
+    runners are not root, so the last one asserted.
+  - On Windows the first two ran "ok"; the unwritable-history test is
+    unix-only.
+  - The `systemd` and `units` doctor checks have unit coverage only:
+    no CI job installs a timer.
 
 ### 2026-12-25 — Phase 4: bounded execution
 

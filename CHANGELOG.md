@@ -79,12 +79,30 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   - `timeout` on a database dump, a quiesce rule and an app check.
   - `vaultline history --json` shows each operation's `attempt` and
     `reasons`.
+- **Health** ([docs/health.md](docs/health.md)).
+  - `vaultline status` reports OK, WARN, FAIL or UNKNOWN for the
+    application and each policy, with reasons that each have a stable
+    code. It exits 0, 10, 11 or 12 to match.
+  - Per policy, status shows:
+    - missed scheduled runs (UTC, 15-minute grace; two or more is FAIL);
+    - the last backup, last verification and last repository check,
+      each with what its level proves;
+    - whether the policy is recoverable now (`yes`, `no` or `unknown`,
+      with the reason). This lists the repository once, read-only;
+      `--offline` skips that.
+  - `vaultline doctor` adds checks for history (readable, undamaged,
+    writable), the clock, the systemd version, and whether installed
+    units still match the configuration. Every detail is redacted.
 - **`vaultline config migrate`** converts a 2.x (version 1) file:
   preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
   ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
   validate` is `vaultline validate`.
 
 ### Changed
+- **`vaultline status` exits 10, 11 or 12** when health is WARN, FAIL or
+  UNKNOWN. In 2.x it exited 0 whenever it could read the files. A state
+  file that cannot be read is now an UNKNOWN reason, not an error. The
+  2.x JSON fields are unchanged; `health` is added.
 - **Quiesce commands and app checks stop after 10 minutes** by default
   (exit 9). They had no limit.
 - **Child programs get a scrubbed environment**: every `RESTIC_*` and

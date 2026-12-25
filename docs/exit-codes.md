@@ -33,11 +33,15 @@ are only ever added. The design record is
   - a missing or old restic is 8;
   - an incomplete backup is 3.
 
-Some categories and codes are reserved now and produced by later 3.0
-work: `history-io`, `manifest-unverified`, `hook-failed`, `timeout`, and
-the `status` health codes 10–12. The table above is complete. The
-[CHANGELOG](../CHANGELOG.md) records when each one starts to be
+Two categories are reserved and not produced yet: `storage-io` and
+`network`. Vaultline classifies restic failures by restic's exit code,
+and restic has no code for either. The table above is complete. The
+[CHANGELOG](../CHANGELOG.md) records when each code starts to be
 produced.
+
+`status` exits 10, 11 or 12 when the application's health is WARN, FAIL
+or UNKNOWN ([health.md](health.md)). Its document then has `outcome:
+success` (status itself ran) and that `exit_code`.
 
 ## The JSON document
 

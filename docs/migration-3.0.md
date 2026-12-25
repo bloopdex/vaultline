@@ -89,6 +89,18 @@ setup:
 
 Retries and hooks are new and off unless a policy declares them.
 
+## 6. `status` exits with the health
+
+`vaultline status` now exits 10, 11 or 12 when the application's health
+is WARN, FAIL or UNKNOWN ([health.md](health.md)). In 2.x it exited 0
+whenever it could read its files. A monitoring script that treated any
+non-zero exit as "status is broken" now sees the health instead:
+- 11 (FAIL) means a backup or verification failed, or backups stopped;
+- 12 (UNKNOWN) right after the upgrade means no backup is recorded yet
+  for a policy.
+
+The 2.x `--json` fields are unchanged; a `health` object is added.
+
 ## Rolling back to 2.x
 
 2.x refuses what 3.0 writes, so a downgrade fails loudly instead of

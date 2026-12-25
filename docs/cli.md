@@ -530,16 +530,35 @@ failed and others did not.
 
 ```
 vaultline doctor [--config <path>] [--json]
-vaultline status [--config <path>] [--json]
+vaultline status [--config <path>] [--json] [--offline]
 ```
 
-`doctor` checks the environment — configuration, restic, rclone for ftp storage, the dump tools
-the definition needs (one check per engine kind), the state file, and
-storage connectivity (a warning when the password environment variable
-is unset) — each as ok/warning/error with details. Exit 0 only when
-nothing errored. `status` summarizes one application: recorded/pruned
-snapshots, levels reached vs policy, next schedule occurrences, the
-retention projection, and the prune history. Neither mutates anything.
+`doctor` checks the environment, each check reported as
+ok/warning/error with details:
+- the configuration, restic, rclone for ftp storage, and the dump tools
+  the definition needs (one check per engine kind);
+- the state file, and storage connectivity (a warning when the password
+  environment variable is unset);
+- the history: readable, undamaged and writable;
+- the clock;
+- on Linux, the systemd version and whether installed units match the
+  configuration.
+
+It exits 0 only when nothing errored.
+
+`status` gives the application's **health**: OK, WARN, FAIL or UNKNOWN,
+with reasons. It exits 0, 10, 11 or 12 to match. Per policy it shows:
+- the last backup, last verification and last repository check, each
+  with the level it proved;
+- missed scheduled runs;
+- whether the application is **recoverable** now. This lists the
+  repository once, read-only; `--offline` skips that, and recoverable
+  is then `unknown`.
+
+It also keeps the 2.x summary: recorded/pruned snapshots, next schedule
+occurrences, the retention projection and the prune history. The
+rules, the reason codes and the JSON are in [health.md](health.md).
+Neither command mutates anything.
 
 ### `vaultline timer generate` / `vaultline timer install`
 

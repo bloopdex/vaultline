@@ -27,6 +27,8 @@ The documentation tree, organized by concern.
   JSON Lines format, what each command records, damage and rotation
 - [execution.md](execution.md) — time limits, signals, retries, hooks
   and the environment every child program gets
+- [health.md](health.md) — `status` health (OK/WARN/FAIL/UNKNOWN, reasons,
+  missed runs, recoverable) and the `doctor` checks
 
 ## Quality & operations
 
