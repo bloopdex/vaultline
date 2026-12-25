@@ -48,7 +48,8 @@ result that was not observed.
   CHANGELOG.
 - **Not done:** Windows ACL check on secret files; `vaultline key
   rotate`. Both are listed in credentials.md under "Not in 3.0".
-- **Local run (Windows, restic 0.20.0):** 423 passed, 1 failed (`malicious_symlink_does_not_escape`, needs the symlink privilege; known), 19 ignored. clippy clean. CI evidence is added before the merge.
+- **Local run (Windows, restic 0.20.0):** 423 passed, 1 failed (`malicious_symlink_does_not_escape`, needs the symlink privilege; known), 19 ignored. clippy clean.
+- **CI run 51707253152** (`f21ae81`): Linux restic 0.17.1, 0.18.1 and 0.20.0 451/0/0 each; Windows 424/0/19; the 0.16.4 refusal 1/0/0. The unix permission refusal and `systemd-analyze verify` of a `LoadCredential=` unit ran (no skip note). The first run (51705934203, `9ff3360`) failed on Linux: the leak scan required more than four texts, but a refused run has no state files. The guard now requires captured output (`f21ae81`); the refusal itself had passed.
 
 ### 2026-12-25 — Phase 6: restore and retention
 
