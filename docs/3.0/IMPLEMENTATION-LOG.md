@@ -95,6 +95,24 @@ result that was not observed.
 - **Docs:** health.md (new), cli.md, exit-codes.md (only `storage-io`
   and `network` are still reserved), migration-3.0.md §6, index.md,
   testing.md, CHANGELOG.
+- **CI** (PR #18, run 51694404507, `1bd40e8`, all 6 checks green on
+  the first run):
+
+  | Job | Passed | Failed | Ignored |
+  |---|---|---|---|
+  | Linux, restic 0.17.1 | 420 | 0 | 0 |
+  | Linux, restic 0.18.1 | 420 | 0 | 0 |
+  | Linux, restic 0.20.0 | 420 | 0 | 0 |
+  | Windows | 396 | 0 | 19 |
+  | Linux, restic 0.16.4 refusal | 1 | 0 | 0 |
+
+  - The leak test, the failed-verification test and the
+    unwritable-history test ran "ok" in all three Linux jobs. The
+    runners are not root, so the last one asserted.
+  - On Windows the first two ran "ok"; the unwritable-history test is
+    unix-only.
+  - The `systemd` and `units` doctor checks have unit coverage only:
+    no CI job installs a timer.
 
 ### 2026-12-25 — Phase 4: bounded execution
 
