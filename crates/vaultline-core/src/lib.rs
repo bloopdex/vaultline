@@ -8,9 +8,11 @@
 
 pub mod config;
 pub mod cron;
+pub mod edit;
 pub mod error;
 pub mod health;
 pub mod history;
+pub mod http;
 pub mod manifest;
 pub mod model;
 pub mod retention;

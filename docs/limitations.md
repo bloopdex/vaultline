@@ -9,6 +9,17 @@ hardcoded alpine image, the lock's pid-reuse window, and the
 named-volume proof's CI skip — see the ADR-002 part 3, ADR-007 and
 ADR-008 amendments). What remains:
 
+## The dashboard has no TLS and one operator
+
+`vaultline serve` and the dashboard image speak plain HTTP and know one
+token. Remote access needs a reverse proxy with TLS or an SSH tunnel
+([dashboard.md](dashboard.md#remote-access)). Operations show their
+elapsed time and their result, not per-file progress. On Docker Desktop,
+`serve` must listen beyond loopback; CI tests only the Linux
+host-network setup. On Windows a cancelled operation is ended with its
+process tree and cannot record its own interruption; the next command
+records it.
+
 ## Docker-volume direct capture is proven on Unix, not on Desktop VMs
 
 - **What is missing**: the named docker-volume proof exists

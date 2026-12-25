@@ -30,6 +30,9 @@ The documentation tree, organized by concern.
 - [credentials.md](credentials.md) — the four secret sources
   (environment, systemd credential, file, command), the one-source
   rule, systemd units and the 0.8.0–2.0.0 password disclosure
+- [dashboard.md](dashboard.md) — the optional dashboard image and
+  `vaultline serve`: running both, what the token allows, removal, and
+  the API reference
 - [restore.md](restore.md) — how a restore plans and writes: the
   preview, overwrite policies, selective restore, refused destinations,
   the guarantees and their tests.

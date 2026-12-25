@@ -74,6 +74,8 @@ pub enum Command {
     Config(crate::migrate::ConfigArgs),
     /// Show the recorded operations of an application, newest first.
     History(crate::history::HistoryArgs),
+    /// Serve the local JSON API for the dashboard (127.0.0.1:8737 by default).
+    Serve(crate::serve::ServeArgs),
 }
 
 impl Command {
@@ -107,6 +109,7 @@ impl Command {
                 crate::migrate::ConfigCommand::Validate(a) => ("validate", a.json),
             },
             Command::History(a) => ("history", a.json),
+            Command::Serve(_) => ("serve", false),
         }
     }
 }

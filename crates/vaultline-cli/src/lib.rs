@@ -19,6 +19,7 @@ pub mod rebuild;
 pub mod restore;
 pub mod schedule;
 pub mod secret;
+pub mod serve;
 pub mod template;
 pub mod timer;
 pub mod unlock;
@@ -67,5 +68,6 @@ fn dispatch(cli: cli::Cli) -> Result<(), VaultlineError> {
         cli::Command::State(args) => rebuild::run_state(args),
         cli::Command::Config(args) => migrate::run_config(args),
         cli::Command::History(args) => history::run_history(args),
+        cli::Command::Serve(args) => serve::run_serve(args),
     }
 }

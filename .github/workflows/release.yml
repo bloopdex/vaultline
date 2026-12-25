@@ -5,7 +5,10 @@
 #      Linux build is ADR-V0-1's distribution story),
 #   3. smoke-tests each artifact (version + template round trip),
 #   4. assembles the bundle with SHA256SUMS and the installers and
-#      publishes the release through the gh CLI.
+#      publishes the release through the gh CLI,
+#   5. builds the dashboard image, scans it, pushes it to GHCR as
+#      <version>, <major>.<minor> and latest, and attests its build
+#      provenance (ADR-014 §9).
 # Executes on tag pushes at github.com/bloopdex/vaultline (v0.8.0
 # published 2026-09-07); validated locally by
 # scripts/check-workflows.py. CI runs the full gates on tags
@@ -98,3 +101,45 @@ jobs:
             bundle/install.ps1 \
             --generate-notes \
             --title "$GITHUB_REF_NAME"
+
+  dashboard:
+    name: dashboard image (GHCR)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      # Trivy, pinned and checksum-verified (not the trivy-action wrapper).
+      # Fixable critical and high findings fail the job.
+      - name: Install Trivy (pinned)
+        run: |
+          curl -fsSLo trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf trivy.tgz -C "$RUNNER_TEMP/trivy" trivy
+          rm trivy.tgz
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - name: Build, scan and push
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          minor="${version%.*}"
+          image=ghcr.io/bloopdex/vaultline-dashboard
+          docker build -f dashboard/Containerfile --build-arg VERSION="$version" \
+            -t "$image:$version" -t "$image:$minor" -t "$image:latest" dashboard
+          trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed --no-progress "$image:$version"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$image"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image:$version" | cut -d@ -f2)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/bloopdex/vaultline-dashboard
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

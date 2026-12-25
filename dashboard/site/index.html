@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vaultline</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Vaultline</h1>
+    <span id="server-version"></span>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main>
+    <section id="connect" hidden>
+      <h2>Connect</h2>
+      <p>Paste the API token. <code>vaultline serve --show-token</code> prints it.
+        It is kept in this tab only and forgotten when the tab closes.</p>
+      <form id="connect-form">
+        <label for="token">API token</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+        <button type="submit">Connect</button>
+      </form>
+    </section>
+
+    <section id="app" hidden>
+      <div class="toolbar">
+        <label for="app-select">Application</label>
+        <select id="app-select"></select>
+        <button type="button" id="refresh">Refresh</button>
+        <button type="button" id="disconnect">Forget token</button>
+      </div>
+
+      <section aria-labelledby="health-title">
+        <h2 id="health-title">Health</h2>
+        <p id="health-state" class="state"></p>
+        <ul id="health-reasons"></ul>
+        <table>
+          <caption>Policies</caption>
+          <thead><tr><th>Policy</th><th>State</th><th>Last backup</th><th>Last verified</th><th>Missed runs</th><th>Recoverable</th></tr></thead>
+          <tbody id="policies"></tbody>
+        </table>
+      </section>
+
+      <section aria-labelledby="ops-title">
+        <h2 id="ops-title">Operations</h2>
+        <div class="actions">
+          <button type="button" id="run-backup">Back up now</button>
+          <button type="button" id="run-verify">Verify latest</button>
+        </div>
+        <form id="restore-form">
+          <fieldset>
+            <legend>Restore</legend>
+            <label for="restore-snapshot">Snapshot</label>
+            <input id="restore-snapshot" value="latest" required>
+            <label for="restore-target">Staging directory (absolute)</label>
+            <input id="restore-target" required>
+            <label for="restore-overwrite">Existing files</label>
+            <select id="restore-overwrite">
+              <option value="never">never overwrite</option>
+              <option value="if-newer">overwrite if the snapshot is newer</option>
+              <option value="always">always overwrite</option>
+            </select>
+            <label><input id="restore-yes" type="checkbox"> I confirm overwrites</label>
+            <button type="button" id="run-preview">Preview</button>
+            <button type="button" id="run-restore">Restore</button>
+          </fieldset>
+        </form>
+        <table>
+          <thead><tr><th>Operation</th><th>Kind</th><th>Started</th><th>State</th><th>Outcome</th><th>Message</th><th></th></tr></thead>
+          <tbody id="operations"></tbody>
+        </table>
+      </section>
+
+      <section aria-labelledby="history-title">
+        <h2 id="history-title">History</h2>
+        <table>
+          <thead><tr><th>Started</th><th>Kind</th><th>Policy</th><th>Status</th><th>Level</th><th>Message</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
+      </section>
+
+      <section aria-labelledby="snapshots-title">
+        <h2 id="snapshots-title">Snapshots</h2>
+        <table>
+          <thead><tr><th>Id</th><th>Time</th><th>Policy</th><th>Complete</th></tr></thead>
+          <tbody id="snapshots"></tbody>
+        </table>
+      </section>
+
+      <section aria-labelledby="config-title">
+        <h2 id="config-title">Configuration</h2>
+        <p id="config-path"></p>
+        <p id="config-note"></p>
+        <label for="config-text" class="visually-hidden">Configuration file</label>
+        <textarea id="config-text" rows="20" spellcheck="false" readonly></textarea>
+        <div class="actions">
+          <button type="button" id="config-validate">Validate</button>
+          <button type="button" id="config-save" hidden>Save</button>
+        </div>
+        <ul id="config-messages"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

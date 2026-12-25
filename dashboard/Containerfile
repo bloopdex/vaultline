@@ -1,0 +1,36 @@
+# The optional Vaultline dashboard (ADR-014 §8): static HTML, CSS and
+# JavaScript served by nginx as an unprivileged user. The image holds no
+# Vaultline binary, no restic, no configuration and no secret. It talks to
+# `vaultline serve` on the host through VAULTLINE_API_URL.
+#
+#   docker build -f dashboard/Containerfile -t vaultline-dashboard dashboard
+#
+# The base is pinned by digest (Alpine 3.25.1). Its packages are upgraded
+# at build time, so each image carries the fixes published when it was
+# built; CI and the release workflow fail on any fixable critical or high
+# finding (Trivy). A pinned nginx image was tried first: its last build
+# lagged Alpine's fixes by two months (39 fixable findings).
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="vaultline-dashboard" \
+      org.opencontainers.image.description="Optional dashboard for vaultline serve (static files on unprivileged nginx)" \
+      org.opencontainers.image.source="https://github.com/bloopdex/vaultline" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
+
+RUN apk upgrade --no-cache && apk add --no-cache nginx gettext-envsubst
+
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/default.conf.template /etc/vaultline-dashboard/default.conf.template
+COPY entrypoint.sh /usr/local/bin/vaultline-dashboard
+COPY site/ /usr/share/vaultline-dashboard/
+
+ENV VAULTLINE_DASHBOARD_LISTEN="127.0.0.1:8080" \
+    VAULTLINE_DASHBOARD_HOSTS="localhost 127.0.0.1" \
+    VAULTLINE_API_URL="http://127.0.0.1:8737"
+
+# Alpine's nginx package's unprivileged user.
+USER nginx
+EXPOSE 8080
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/vaultline-dashboard"]
