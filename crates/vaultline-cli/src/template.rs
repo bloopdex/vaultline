@@ -384,12 +384,13 @@ mod tests {
         let outcome = validate(parse_str(&contents).unwrap());
         match outcome.application.unwrap().storage.kind {
             vaultline_core::model::StorageKind::Ftp {
-                tls,
-                ftp_password_env,
-                ..
+                tls, ftp_password, ..
             } => {
                 assert_eq!(tls, vaultline_core::model::FtpTls::Explicit);
-                assert_eq!(ftp_password_env, "FTP_PASSWORD_THORNWA");
+                assert_eq!(
+                    ftp_password,
+                    vaultline_core::model::Secret::Env("FTP_PASSWORD_THORNWA".into())
+                );
             }
             other => panic!("ftp template produced {other:?}"),
         }

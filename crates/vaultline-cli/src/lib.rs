@@ -18,6 +18,7 @@ pub mod prune;
 pub mod rebuild;
 pub mod restore;
 pub mod schedule;
+pub mod secret;
 pub mod template;
 pub mod timer;
 pub mod unlock;

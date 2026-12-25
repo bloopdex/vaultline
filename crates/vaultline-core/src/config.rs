@@ -20,8 +20,8 @@ use crate::model::{
     Application, CaptureSemantics, ConfigRef, ConsistencyStrategy, DEFAULT_POLICY, Database,
     DatabaseConnection, DatabaseType, DumpFormat, Execution, FileSource, FtpTls, GitCapture,
     GitSource, Hook, Hooks, OnFailure, Policy, Quiesce, RestoreProcedure, RestoreStep,
-    RetentionPolicy, Retry, Source, SourceKind, StorageKind, StorageTarget, VerificationLevel,
-    VerificationPolicy, Volume, component_key,
+    RetentionPolicy, Retry, Secret, Source, SourceKind, StorageKind, StorageTarget,
+    VerificationLevel, VerificationPolicy, Volume, component_key,
 };
 
 /// The newest configuration version this build reads (DECISIONS §5).
@@ -198,6 +198,12 @@ pub struct WireDatabase {
     #[serde(default)]
     pub url_env: Option<String>,
     #[serde(default)]
+    pub url_credential: Option<String>,
+    #[serde(default)]
+    pub url_file: Option<String>,
+    #[serde(default)]
+    pub url_command: Option<Vec<String>>,
+    #[serde(default)]
     pub path: Option<String>,
     pub consistency: WireConsistency,
     /// The policy this component belongs to (version 2 only). Absent:
@@ -279,7 +285,19 @@ pub struct WireStorage {
     #[serde(default)]
     pub access_key_env: Option<String>,
     #[serde(default)]
+    pub access_key_credential: Option<String>,
+    #[serde(default)]
+    pub access_key_file: Option<String>,
+    #[serde(default)]
+    pub access_key_command: Option<Vec<String>>,
+    #[serde(default)]
     pub secret_key_env: Option<String>,
+    #[serde(default)]
+    pub secret_key_credential: Option<String>,
+    #[serde(default)]
+    pub secret_key_file: Option<String>,
+    #[serde(default)]
+    pub secret_key_command: Option<Vec<String>>,
     #[serde(default)]
     pub host: Option<String>,
     #[serde(default)]
@@ -293,10 +311,176 @@ pub struct WireStorage {
     #[serde(default)]
     pub ftp_password_env: Option<String>,
     #[serde(default)]
+    pub ftp_password_credential: Option<String>,
+    #[serde(default)]
+    pub ftp_password_file: Option<String>,
+    #[serde(default)]
+    pub ftp_password_command: Option<Vec<String>>,
+    #[serde(default)]
     pub tls: Option<WireFtpTls>,
     #[serde(default)]
     pub repository: Option<String>,
-    pub password_env: String,
+    #[serde(default)]
+    pub password_env: Option<String>,
+    #[serde(default)]
+    pub password_credential: Option<String>,
+    #[serde(default)]
+    pub password_file: Option<String>,
+    #[serde(default)]
+    pub password_command: Option<Vec<String>>,
+}
+
+/// One secret's four possible sources as written (D-6):
+/// `<name>_env`, `<name>_credential`, `<name>_file`, `<name>_command`.
+pub struct WireSecret<'a> {
+    /// The field prefix, e.g. `application.storage.password`.
+    pub path: String,
+    pub env: &'a Option<String>,
+    pub credential: &'a Option<String>,
+    pub file: &'a Option<String>,
+    pub command: &'a Option<Vec<String>>,
+}
+
+impl WireSecret<'_> {
+    pub fn given(&self) -> bool {
+        self.env.is_some()
+            || self.credential.is_some()
+            || self.file.is_some()
+            || self.command.is_some()
+    }
+
+    /// The source, or `None` (absent or invalid; the errors say which).
+    /// Values are never quoted in errors: a secret may have been typed
+    /// where its source belongs.
+    pub fn read(&self, errors: &mut Vec<ValidationError>) -> Option<Secret> {
+        let p = &self.path;
+        let given: Vec<&str> = [
+            ("_env", self.env.is_some()),
+            ("_credential", self.credential.is_some()),
+            ("_file", self.file.is_some()),
+            ("_command", self.command.is_some()),
+        ]
+        .iter()
+        .filter(|(_, set)| *set)
+        .map(|(suffix, _)| *suffix)
+        .collect();
+        if given.len() > 1 {
+            errors.push(ValidationError::new(
+                format!("{p}{}", given[0]),
+                format!(
+                    "gives {} sources ({}); exactly one source per secret is allowed",
+                    given.len(),
+                    given
+                        .iter()
+                        .map(|s| format!("{}{s}", p.rsplit('.').next().unwrap_or(p)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+            return None;
+        }
+        let mut invalid = |suffix: &str, message: &str| {
+            errors.push(ValidationError::new(format!("{p}{suffix}"), message));
+            None
+        };
+        if let Some(name) = self.env {
+            if !is_env_name(name) {
+                return invalid(
+                    "_env",
+                    "must be an environment variable NAME (letters, digits, underscore; not starting with a digit) — the value was not shown in case it is a secret; put the secret in the environment and name the variable here",
+                );
+            }
+            return Some(Secret::Env(name.clone()));
+        }
+        if let Some(name) = self.credential {
+            let valid = !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            if !valid {
+                return invalid(
+                    "_credential",
+                    "must be a systemd credential name (letters, digits, '.', '_', '-'); the value was not shown",
+                );
+            }
+            return Some(Secret::Credential(name.clone()));
+        }
+        if let Some(path) = self.file {
+            if !Path::new(path).is_absolute() {
+                return invalid(
+                    "_file",
+                    "must be an absolute path to the file holding the secret",
+                );
+            }
+            return Some(Secret::File(path.clone()));
+        }
+        if let Some(argv) = self.command {
+            if argv.first().is_none_or(|program| program.is_empty()) {
+                return invalid(
+                    "_command",
+                    "must be a non-empty argument list, e.g. [\"pass\", \"show\", \"backup\"]; its standard output is the secret",
+                );
+            }
+            return Some(Secret::Command(argv.clone()));
+        }
+        None
+    }
+}
+
+impl WireStorage {
+    pub fn password(&self) -> WireSecret<'_> {
+        WireSecret {
+            path: "application.storage.password".into(),
+            env: &self.password_env,
+            credential: &self.password_credential,
+            file: &self.password_file,
+            command: &self.password_command,
+        }
+    }
+
+    pub fn access_key(&self) -> WireSecret<'_> {
+        WireSecret {
+            path: "application.storage.access_key".into(),
+            env: &self.access_key_env,
+            credential: &self.access_key_credential,
+            file: &self.access_key_file,
+            command: &self.access_key_command,
+        }
+    }
+
+    pub fn secret_key(&self) -> WireSecret<'_> {
+        WireSecret {
+            path: "application.storage.secret_key".into(),
+            env: &self.secret_key_env,
+            credential: &self.secret_key_credential,
+            file: &self.secret_key_file,
+            command: &self.secret_key_command,
+        }
+    }
+
+    pub fn ftp_password(&self) -> WireSecret<'_> {
+        WireSecret {
+            path: "application.storage.ftp_password".into(),
+            env: &self.ftp_password_env,
+            credential: &self.ftp_password_credential,
+            file: &self.ftp_password_file,
+            command: &self.ftp_password_command,
+        }
+    }
+}
+
+impl WireDatabase {
+    fn url(&self, index: usize) -> WireSecret<'_> {
+        WireSecret {
+            path: format!("application.databases[{index}].url"),
+            env: &self.url_env,
+            credential: &self.url_credential,
+            file: &self.url_file,
+            command: &self.url_command,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -613,10 +797,13 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         let base = format!("application.databases[{i}]");
         match db.kind {
             WireDatabaseType::PostgreSql | WireDatabaseType::MySql | WireDatabaseType::MariaDb => {
-                if db.url_env.as_deref().unwrap_or("").is_empty() {
+                let url = db.url(i);
+                if url.given() {
+                    url.read(&mut errors);
+                } else {
                     errors.push(ValidationError::new(
                         format!("{base}.url_env"),
-                        "server databases require url_env (the environment variable holding the connection string)",
+                        "server databases require the connection string's source: url_env, url_credential, url_file or url_command",
                     ));
                 }
                 if db.path.is_some() {
@@ -633,10 +820,10 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
                         "sqlite databases require the file path",
                     ));
                 }
-                if db.url_env.is_some() {
+                if db.url(i).given() {
                     errors.push(ValidationError::new(
                         format!("{base}.url_env"),
-                        "url_env is not valid for sqlite databases",
+                        "a connection string source (url_*) is not valid for sqlite databases",
                     ));
                 }
                 if matches!(db.consistency.logical.format, WireDumpFormat::Custom) {
@@ -699,50 +886,29 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         }
     }
 
-    // Storage: per-kind required fields; credentials are env-var names.
-    if app.storage.password_env.is_empty() {
+    // Storage: per-kind required fields. Each secret has exactly one
+    // source (D-6). A literal secret typed where a variable NAME belongs
+    // would otherwise be echoed by "environment variable <secret> is not
+    // set" (audit M5): sources are checked without quoting them.
+    let password = app.storage.password();
+    if password.given() {
+        password.read(&mut errors);
+    } else {
         errors.push(ValidationError::new(
             "application.storage.password_env",
-            "must name the environment variable holding the repository password (never a literal)",
+            "the repository password needs exactly one source: password_env, password_credential, password_file or password_command (never a literal)",
         ));
     }
-    // A literal secret typed where a variable NAME belongs would otherwise
-    // be echoed by "environment variable <secret> is not set" (audit M5):
-    // reject anything that is not a variable name, without quoting it.
-    let s = &app.storage;
-    let mut env_fields: Vec<(String, Option<&str>)> = vec![
-        (
-            "application.storage.password_env".into(),
-            Some(s.password_env.as_str()),
-        ),
-        (
-            "application.storage.access_key_env".into(),
-            s.access_key_env.as_deref(),
-        ),
-        (
-            "application.storage.secret_key_env".into(),
-            s.secret_key_env.as_deref(),
-        ),
-        ("application.storage.region".into(), s.region.as_deref()),
-        (
-            "application.storage.ftp_password_env".into(),
-            s.ftp_password_env.as_deref(),
-        ),
-    ];
-    for (i, db) in app.databases.iter().enumerate() {
-        env_fields.push((
-            format!("application.databases[{i}].url_env"),
-            db.url_env.as_deref(),
+    if app
+        .storage
+        .region
+        .as_deref()
+        .is_some_and(|v| !v.is_empty() && !is_env_name(v))
+    {
+        errors.push(ValidationError::new(
+            "application.storage.region",
+            "must be an environment variable NAME (letters, digits, underscore; not starting with a digit) — the value was not shown in case it is a secret; put the secret in the environment and name the variable here",
         ));
-    }
-    for (path, value) in env_fields {
-        // The value is never quoted: it may be the secret itself.
-        if value.is_some_and(|v| !v.is_empty() && !is_env_name(v)) {
-            errors.push(ValidationError::new(
-                path,
-                "must be an environment variable NAME (letters, digits, underscore; not starting with a digit) — the value was not shown in case it is a secret; put the secret in the environment and name the variable here",
-            ));
-        }
     }
     match app.storage.kind {
         WireStorageKind::Local => {
@@ -757,13 +923,22 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
             for (field, value) in [
                 ("endpoint", &app.storage.endpoint),
                 ("bucket", &app.storage.bucket),
-                ("access_key_env", &app.storage.access_key_env),
-                ("secret_key_env", &app.storage.secret_key_env),
             ] {
                 if value.as_deref().unwrap_or("").is_empty() {
                     errors.push(ValidationError::new(
                         format!("application.storage.{field}"),
                         format!("s3 storage requires {field}"),
+                    ));
+                }
+            }
+            for key in [app.storage.access_key(), app.storage.secret_key()] {
+                if key.given() {
+                    key.read(&mut errors);
+                } else {
+                    let name = key.path.rsplit('.').next().unwrap_or_default().to_string();
+                    errors.push(ValidationError::new(
+                        format!("{}_env", key.path),
+                        format!("s3 storage requires {name}_env (or {name}_credential, {name}_file, {name}_command)"),
                     ));
                 }
             }
@@ -822,12 +997,16 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
         }
         WireStorageKind::Ftp => {
             let s = &app.storage;
-            for (field, value) in [
-                ("host", &s.host),
-                ("user", &s.user),
-                ("path", &s.path),
-                ("ftp_password_env", &s.ftp_password_env),
-            ] {
+            let ftp_password = s.ftp_password();
+            if ftp_password.given() {
+                ftp_password.read(&mut errors);
+            } else {
+                errors.push(ValidationError::new(
+                    "application.storage.ftp_password_env",
+                    "ftp storage requires ftp_password_env (or ftp_password_credential, ftp_password_file, ftp_password_command)",
+                ));
+            }
+            for (field, value) in [("host", &s.host), ("user", &s.user), ("path", &s.path)] {
                 if value.as_deref().unwrap_or("").is_empty() {
                     errors.push(ValidationError::new(
                         format!("application.storage.{field}"),
@@ -878,7 +1057,7 @@ pub fn validate(config: ConfigFile) -> ValidationOutcome {
     }
     if !matches!(app.storage.kind, WireStorageKind::Ftp) {
         for (field, present) in [
-            ("ftp_password_env", app.storage.ftp_password_env.is_some()),
+            ("ftp_password_env", app.storage.ftp_password().given()),
             ("tls", app.storage.tls.is_some()),
         ] {
             if present {
@@ -1617,6 +1796,11 @@ fn is_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// A secret source that validation accepted.
+fn validated(secret: WireSecret) -> Secret {
+    secret.read(&mut Vec::new()).expect("validated")
+}
+
 pub fn load(path: &Path) -> Result<Application> {
     let contents = read_config_file(path)?;
     let parsed = parse_str(&contents)?;
@@ -1712,7 +1896,7 @@ fn convert(
                 WireDatabaseType::Sqlite => {
                     DatabaseConnection::SqlitePath(db.path.clone().expect("validated"))
                 }
-                _ => DatabaseConnection::UrlEnv(db.url_env.clone().expect("validated")),
+                _ => DatabaseConnection::Url(validated(db.url(0))),
             },
             consistency: ConsistencyStrategy::LogicalDump {
                 format: match db.consistency.logical.format {
@@ -1751,8 +1935,8 @@ fn convert(
                 endpoint: app.storage.endpoint.clone().expect("validated"),
                 bucket: app.storage.bucket.clone().expect("validated"),
                 region: app.storage.region.clone(),
-                access_key_env: app.storage.access_key_env.clone().expect("validated"),
-                secret_key_env: app.storage.secret_key_env.clone().expect("validated"),
+                access_key: validated(app.storage.access_key()),
+                secret_key: validated(app.storage.secret_key()),
             },
             WireStorageKind::Sftp => StorageKind::Sftp {
                 host: app.storage.host.clone().expect("validated"),
@@ -1766,7 +1950,7 @@ fn convert(
                 host: app.storage.host.clone().expect("validated"),
                 port: app.storage.port.expect("validated"),
                 user: app.storage.user.clone().expect("validated"),
-                ftp_password_env: app.storage.ftp_password_env.clone().expect("validated"),
+                ftp_password: validated(app.storage.ftp_password()),
                 path: app.storage.path.clone().expect("validated"),
                 tls: match app.storage.tls.expect("validated") {
                     WireFtpTls::Explicit => FtpTls::Explicit,
@@ -1776,7 +1960,7 @@ fn convert(
             },
         },
         repository: app.storage.repository.clone(),
-        password_env: app.storage.password_env.clone(),
+        password: validated(app.storage.password()),
     };
 
     Application {
@@ -3364,5 +3548,109 @@ application:
         .expect_err("invalid");
         assert!(err.to_string().contains("fix it before migrating"), "{err}");
         assert_eq!(err.exit_code(), 2);
+    }
+
+    // ---- D-6: credential sources ----
+
+    fn with_password(source: &str) -> ValidationOutcome {
+        let contents = VALID.replace("    password_env: RESTIC_PASSWORD_THORNWA", source);
+        validate(parse_str(&contents).expect("parse"))
+    }
+
+    #[test]
+    fn each_of_the_four_sources_converts() {
+        let absolute = if cfg!(windows) {
+            "C:\\\\vl\\\\pw"
+        } else {
+            "/etc/vl/pw"
+        };
+        for (yaml, expected) in [
+            ("    password_env: PW", Secret::Env("PW".into())),
+            (
+                "    password_credential: restic-pw",
+                Secret::Credential("restic-pw".into()),
+            ),
+            (
+                &*format!("    password_file: \"{absolute}\""),
+                Secret::File(absolute.replace("\\\\", "\\")),
+            ),
+            (
+                "    password_command: [pass, show, backup]",
+                Secret::Command(vec!["pass".into(), "show".into(), "backup".into()]),
+            ),
+        ] {
+            let outcome = with_password(yaml);
+            assert!(outcome.is_valid(), "{yaml}: {:?}", outcome.errors);
+            assert_eq!(
+                outcome.application.expect("app").storage.password,
+                expected,
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_sources_for_one_secret_are_refused() {
+        let outcome = with_password("    password_env: PW\n    password_command: [pass, show]");
+        let err = outcome
+            .errors
+            .iter()
+            .find(|e| e.path.starts_with("application.storage.password"))
+            .unwrap_or_else(|| panic!("{:?}", outcome.errors));
+        assert!(err.message.contains("exactly one source"), "{err:?}");
+        assert!(
+            err.message.contains("password_env, password_command"),
+            "{err:?}"
+        );
+        // The database URL too.
+        let contents = VALID.replace(
+            "      url_env: THORNWA_DATABASE_URL",
+            "      url_env: THORNWA_DATABASE_URL\n      url_file: /etc/vl/url",
+        );
+        let outcome = validate(parse_str(&contents).expect("parse"));
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|e| e.path.contains("databases[0].url")
+                    && e.message.contains("exactly one source")),
+            "{:?}",
+            outcome.errors
+        );
+    }
+
+    #[test]
+    fn invalid_sources_are_refused_without_quoting_them() {
+        for (yaml, path) in [
+            (
+                "    password_credential: \"../etc/shadow\"",
+                "password_credential",
+            ),
+            ("    password_credential: \"\"", "password_credential"),
+            ("    password_file: relative/pw", "password_file"),
+            ("    password_command: []", "password_command"),
+            ("    password_command: [\"\"]", "password_command"),
+        ] {
+            let outcome = with_password(yaml);
+            let err = outcome
+                .errors
+                .iter()
+                .find(|e| e.path.ends_with(path))
+                .unwrap_or_else(|| panic!("{yaml}: {:?}", outcome.errors));
+            assert!(
+                !err.message.contains("shadow") && !err.message.contains("relative"),
+                "{err:?}"
+            );
+        }
+        let outcome = with_password("");
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|e| e.path == "application.storage.password_env"
+                    && e.message.contains("exactly one source")),
+            "{:?}",
+            outcome.errors
+        );
     }
 }

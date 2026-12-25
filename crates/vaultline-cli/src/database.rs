@@ -123,20 +123,13 @@ pub fn capture_database(db: &Database) -> Result<Capture> {
 fn resolve_connection_string(
     connection: &vaultline_core::model::DatabaseConnection,
 ) -> Result<String> {
-    let DatabaseConnection::UrlEnv(env_name) = connection else {
+    let DatabaseConnection::Url(secret) = connection else {
         return Err(VaultlineError::new(
             ErrorKind::Internal,
-            "a server database without a connection environment variable — this is a bug"
-                .to_string(),
+            "a server database without a connection string source — this is a bug".to_string(),
         ));
     };
-    std::env::var(env_name).map_err(|_| {
-        VaultlineError::categorized(
-            ErrorKind::Config,
-            vaultline_core::error::Category::Credentials,
-            format!("environment variable {env_name} (the database connection string) is not set"),
-        )
-    })
+    crate::secret::resolve(secret, "the database connection string")
 }
 
 /// A parsed connection description: either a URI (`scheme://user:pass@

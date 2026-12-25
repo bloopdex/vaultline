@@ -115,6 +115,14 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   `policy` field, the text form prints each policy's rules and the
   deciding policy, and the history records the snapshots the preview
   would forget and the apply forgot.
+- **Credential sources** ([docs/credentials.md](docs/credentials.md)).
+  Every secret (the repository password, S3 keys, the FTP password,
+  database URLs) takes exactly one of `<name>_env`, `<name>_credential`
+  (a systemd credential), `<name>_file` (owner-only on unix) or
+  `<name>_command` (stdout, 30 s limit). Two sources for one secret are
+  a validation error. Every value read is redacted from errors and the
+  history. `timer generate` adds `LoadCredential=` lines for systemd
+  credentials, and `doctor` gains a `credentials` check.
 - **`vaultline config migrate`** converts a 2.x (version 1) file:
   preview, `--check`, and `--write`, which keeps `<file>.v1.bak`
   ([docs/migration-3.0.md](docs/migration-3.0.md)). `vaultline config
@@ -148,6 +156,10 @@ Development of 3.0 on `master`. The design is in `docs/3.0/`.
   `backup run` reference still said 1).
 - restic failures are classified by restic's exit code, never by message
   text.
+- An unset secret variable is reported as `environment variable X
+  (application.storage.password) is not set — export it before running
+  vaultline`; the 2.x wording named the `_env` field. The exit code (6)
+  is unchanged.
 - Snapshot ids are fixed before capture (`<app>-<unix time>-<8 hex>`),
   because the manifest carries them. Ids stay opaque.
 

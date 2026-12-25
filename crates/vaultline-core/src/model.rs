@@ -340,13 +340,50 @@ impl DatabaseType {
     }
 }
 
-/// Where credentials live. The security model (ADR-V0-3) requires secrets in
-/// environment variables, never in configuration files: server databases are
-/// addressed by an env-var *name*; SQLite is addressed by its file path.
+/// Where a secret comes from (D-6). A configuration names exactly one
+/// source per secret; the value itself is never in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Secret {
+    /// An environment variable, by name (`*_env`).
+    Env(String),
+    /// A systemd credential, read from `$CREDENTIALS_DIRECTORY/<name>`
+    /// (`*_credential`).
+    Credential(String),
+    /// A file holding the value (`*_file`); owner-only on unix.
+    File(String),
+    /// A command whose standard output is the value (`*_command`).
+    Command(Vec<String>),
+}
+
+impl Secret {
+    /// The variable name of an environment source.
+    pub fn env_name(&self) -> Option<&str> {
+        match self {
+            Secret::Env(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The source in words, never the value.
+    pub fn describe(&self) -> String {
+        match self {
+            Secret::Env(name) => format!("environment variable {name}"),
+            Secret::Credential(name) => format!("systemd credential {name}"),
+            Secret::File(path) => format!("file {path}"),
+            Secret::Command(argv) => {
+                format!("command {}", argv.first().map(String::as_str).unwrap_or(""))
+            }
+        }
+    }
+}
+
+/// Where credentials live. Secrets are never in configuration files:
+/// server databases are addressed by a secret source (D-6); SQLite is
+/// addressed by its file path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DatabaseConnection {
-    /// The connection string (URL) is read from this environment variable.
-    UrlEnv(String),
+    /// The connection string (URL), from its secret source.
+    Url(Secret),
     /// Local file path (SQLite).
     SqlitePath(String),
 }
@@ -407,9 +444,8 @@ pub struct StorageTarget {
     /// Repository name within the backend. Defaults to the application name.
     #[serde(default)]
     pub repository: Option<String>,
-    /// Environment variable holding the repository password (restic's
-    /// encryption key material) — never a literal.
-    pub password_env: String,
+    /// The repository password (restic's encryption key material).
+    pub password: Secret,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -422,8 +458,8 @@ pub enum StorageKind {
         bucket: String,
         #[serde(default)]
         region: Option<String>,
-        access_key_env: String,
-        secret_key_env: String,
+        access_key: Secret,
+        secret_key: Secret,
     },
     Sftp {
         host: String,
@@ -442,9 +478,8 @@ pub enum StorageKind {
         host: String,
         port: u16,
         user: String,
-        /// Environment variable holding the FTP login password — never a
-        /// literal.
-        ftp_password_env: String,
+        /// The FTP login password.
+        ftp_password: Secret,
         /// Directory on the server holding repositories.
         path: String,
         tls: FtpTls,
@@ -743,7 +778,9 @@ mod tests {
             databases: vec![Database {
                 name: "main".to_string(),
                 kind: DatabaseType::PostgreSql,
-                connection: DatabaseConnection::UrlEnv("THORNWA_DATABASE_URL".to_string()),
+                connection: DatabaseConnection::Url(Secret::Env(
+                    "THORNWA_DATABASE_URL".to_string(),
+                )),
                 consistency: ConsistencyStrategy::LogicalDump {
                     format: DumpFormat::Custom,
                 },
@@ -760,7 +797,7 @@ mod tests {
                     path: "/var/backups/thornwa".to_string(),
                 },
                 repository: None,
-                password_env: "RESTIC_PASSWORD_THORNWA".to_string(),
+                password: Secret::Env("RESTIC_PASSWORD_THORNWA".to_string()),
             },
             retention: RetentionPolicy {
                 keep_last: 14,

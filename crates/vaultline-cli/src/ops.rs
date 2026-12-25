@@ -397,16 +397,39 @@ pub fn run_doctor(args: DoctorArgs) -> Result<()> {
         }
     };
 
-    // Storage connectivity (needs the password environment variable).
+    // Credential sources (D-6): each is looked at, never read into the
+    // report; a command is not run.
+    if let Some(app) = &app {
+        let problems: Vec<String> = crate::timer::secrets(app)
+            .into_iter()
+            .filter_map(credential_problem)
+            .collect();
+        checks.push(Check {
+            name: "credentials".to_string(),
+            status: if problems.is_empty() {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warning
+            },
+            detail: if problems.is_empty() {
+                let sources: Vec<String> = crate::timer::secrets(app)
+                    .iter()
+                    .map(|s| s.describe())
+                    .collect();
+                format!("available: {} (commands are not run)", sources.join(", "))
+            } else {
+                problems.join("; ")
+            },
+        });
+    }
+
+    // Storage connectivity (needs the password).
     if let Some(app) = &app {
         match resolve_password(app) {
-            Err(_) => checks.push(Check {
+            Err(e) => checks.push(Check {
                 name: "storage".to_string(),
                 status: CheckStatus::Warning,
-                detail: format!(
-                    "skipped: {} is not set (export it to probe the repository)",
-                    app.storage.password_env
-                ),
+                detail: format!("skipped: {e} (the repository needs the password to be probed)"),
             }),
             Ok(password) => match Restic::locate() {
                 Err(_) => {
@@ -916,6 +939,36 @@ fn next_label(
     match vaultline_core::cron::next_after(&schedule, anchor.unwrap_or(now)) {
         Some(next) => format!("\"{expr}\" — next occurrence {}", next.to_rfc3339()),
         None => format!("\"{expr}\" — no future occurrence"),
+    }
+}
+
+/// Why a secret source cannot be read now, without reading it.
+fn credential_problem(secret: &vaultline_core::model::Secret) -> Option<String> {
+    use vaultline_core::model::Secret;
+    let source = secret.describe();
+    match secret {
+        Secret::Env(name) => std::env::var_os(name)
+            .is_none()
+            .then(|| format!("{source} is not set")),
+        Secret::Credential(name) => match std::env::var_os("CREDENTIALS_DIRECTORY") {
+            None => Some(format!(
+                "{source}: CREDENTIALS_DIRECTORY is not set (only a unit with LoadCredential={name} has it)"
+            )),
+            Some(dir) => (!std::path::Path::new(&dir).join(name).is_file())
+                .then(|| format!("{source} is not in $CREDENTIALS_DIRECTORY")),
+        },
+        Secret::File(path) => {
+            let meta = std::fs::metadata(path);
+            match meta {
+                Err(e) => Some(format!("{source}: {}", e.kind())),
+                #[cfg(unix)]
+                Ok(meta) if std::os::unix::fs::MetadataExt::mode(&meta) & 0o077 != 0 => Some(
+                    format!("{source} is open to group or others (chmod 600 it)"),
+                ),
+                Ok(_) => None,
+            }
+        }
+        Secret::Command(_) => None,
     }
 }
 

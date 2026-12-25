@@ -150,24 +150,9 @@ pub(crate) fn env_file(app: &vaultline_core::model::Application) -> String {
 /// The environment-variable NAMES a scheduled run reads secrets from
 /// (repository password, storage and database credentials) — names only.
 pub(crate) fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<String> {
-    use vaultline_core::model::{DatabaseConnection, StorageKind};
-    let mut names = vec![app.storage.password_env.clone()];
-    match &app.storage.kind {
-        StorageKind::S3Compatible {
-            access_key_env,
-            secret_key_env,
-            ..
-        } => names.extend([access_key_env.clone(), secret_key_env.clone()]),
-        StorageKind::Ftp {
-            ftp_password_env, ..
-        } => names.push(ftp_password_env.clone()),
-        StorageKind::Local { .. } | StorageKind::Sftp { .. } => {}
-    }
-    for db in &app.databases {
-        if let DatabaseConnection::UrlEnv(name) = &db.connection {
-            names.push(name.clone());
-        }
-    }
+    let names = secrets(app)
+        .into_iter()
+        .filter_map(|s| s.env_name().map(str::to_string));
     let mut unique: Vec<String> = Vec::new();
     for name in names {
         if !unique.contains(&name) {
@@ -177,15 +162,80 @@ pub(crate) fn secret_env_names(app: &vaultline_core::model::Application) -> Vec<
     unique
 }
 
+/// Every secret source the configuration names (all policies).
+pub(crate) fn secrets(
+    app: &vaultline_core::model::Application,
+) -> Vec<&vaultline_core::model::Secret> {
+    use vaultline_core::model::{DatabaseConnection, StorageKind};
+    let mut all = vec![&app.storage.password];
+    match &app.storage.kind {
+        StorageKind::S3Compatible {
+            access_key,
+            secret_key,
+            ..
+        } => all.extend([access_key, secret_key]),
+        StorageKind::Ftp { ftp_password, .. } => all.push(ftp_password),
+        StorageKind::Local { .. } | StorageKind::Sftp { .. } => {}
+    }
+    for db in &app.databases {
+        if let DatabaseConnection::Url(secret) = &db.connection {
+            all.push(secret);
+        }
+    }
+    all
+}
+
+/// The systemd credential names the configuration uses (`*_credential`).
+pub(crate) fn credential_names(app: &vaultline_core::model::Application) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for secret in secrets(app) {
+        if let vaultline_core::model::Secret::Credential(name) = secret
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// `LoadCredential=` lines for the `*_credential` sources (D-6). Without a
+/// path, systemd (250 and newer) looks the credential up in its credstore
+/// directories, e.g. `/etc/credstore/<name>`.
+fn load_credentials(app: &vaultline_core::model::Application) -> String {
+    let names = credential_names(app);
+    if names.is_empty() {
+        return String::new();
+    }
+    let mut lines = String::from(
+        "# systemd credentials: /etc/credstore/<name> (root, chmod 600), or add\n# an explicit path: LoadCredential=<name>:/path (needed before systemd 250).\n",
+    );
+    for name in names {
+        lines.push_str(&format!("LoadCredential={name}\n"));
+    }
+    lines
+}
+
 /// The hint printed after writing units: which variables the env file must
 /// define (names, never values).
 fn env_hint(app: &vaultline_core::model::Application) -> String {
     let names = secret_env_names(app);
-    let mut hint = format!(
-        "secrets: the services read {} from {} — create it as root with `KEY=value` lines and `chmod 600` (the unit files never contain secrets)",
-        names.join(", "),
-        env_file(app)
-    );
+    let mut hint = if names.is_empty() {
+        "secrets: no environment variables are needed (the unit files never contain secrets)"
+            .to_string()
+    } else {
+        format!(
+            "secrets: the services read {} from {} — create it as root with `KEY=value` lines and `chmod 600` (the unit files never contain secrets)",
+            names.join(", "),
+            env_file(app)
+        )
+    };
+    let credentials = credential_names(app);
+    if !credentials.is_empty() {
+        hint.push_str(&format!(
+            "\nsystemd credentials: put {} in /etc/credstore/ (root, chmod 600); the services load them with LoadCredential=",
+            credentials.join(", ")
+        ));
+    }
     let hyphenated: Vec<&str> = names
         .iter()
         .filter(|n| n.contains('-'))
@@ -318,12 +368,16 @@ fn build_policy_units(
         ),
     };
     let service = format!(
-        "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\n# Secrets ({names}) come from this root-only file (chmod 600),\n# never from the unit itself. '-': a missing file is reported by vaultline.\nEnvironmentFile=-{env_file}\nExecStart={binary} {command_args} --config {config_path}\n",
+        "[Unit]\nDescription={description} for {name}\n\n[Service]\nType=oneshot\n# Secrets ({names}) come from this root-only file (chmod 600),\n# never from the unit itself. '-': a missing file is reported by vaultline.\nEnvironmentFile=-{env_file}\n{credentials}ExecStart={binary} {command_args} --config {config_path}\n",
         binary = exec_word(binary),
         config_path = exec_word(config_path),
         name = app.name,
-        names = escape_unit(&secret_env_names(app).join(", ")),
+        names = match secret_env_names(app) {
+            names if names.is_empty() => "none".to_string(),
+            names => escape_unit(&names.join(", ")),
+        },
         env_file = escape_unit(&env_file(app)),
+        credentials = load_credentials(app),
     );
     let timer = format!(
         "[Unit]\nDescription={description} timer for {name}\n\n[Timer]\nOnCalendar={on_calendar}\nPersistent=true\nUnit={unit}.service\n\n[Install]\nWantedBy=timers.target\n",
@@ -514,7 +568,7 @@ mod tests {
                     path: "/var/backups".to_string(),
                 },
                 repository: None,
-                password_env: "PW".to_string(),
+                password: vaultline_core::model::Secret::Env("PW".to_string()),
             },
             retention: RetentionPolicy {
                 keep_last: 7,
@@ -599,6 +653,41 @@ mod tests {
         assert!(timer.contains("Persistent=true"));
         assert!(timer.contains("Unit=vaultline-thornwa.service"));
         assert!(timer.contains("WantedBy=timers.target"));
+        assert!(
+            !service.contains("LoadCredential"),
+            "no credential source, no line"
+        );
+    }
+
+    /// D-6: a `*_credential` source becomes `LoadCredential=`, once per
+    /// name; the unit never holds a value.
+    #[test]
+    fn credential_sources_become_load_credential_lines() {
+        let mut app = app_with(Some("30 2 * * *"), None);
+        app.storage.password = vaultline_core::model::Secret::Credential("restic-pw".into());
+        let (service, _, _) = build_units(&app, "/usr/bin/vaultline", "/etc/v.yml", Job::Backup)
+            .expect("built")
+            .expect("some");
+        assert_eq!(
+            service.matches("\nLoadCredential=restic-pw\n").count(),
+            1,
+            "{service}"
+        );
+        let at = |s: &str| service.find(s).expect(s);
+        assert!(at("LoadCredential=") < at("ExecStart="));
+    }
+
+    #[test]
+    fn hints_without_env_variables_name_no_empty_list() {
+        let mut app = app_with(Some("30 2 * * *"), None);
+        app.storage.password = vaultline_core::model::Secret::Credential("restic-pw".into());
+        let (service, _, _) = build_units(&app, "/usr/bin/vaultline", "/etc/v.yml", Job::Backup)
+            .expect("built")
+            .expect("some");
+        assert!(!service.contains("Secrets ()"), "{service}");
+        let hint = env_hint(&app);
+        assert!(!hint.contains("read  from"), "{hint}");
+        assert!(hint.contains("restic-pw"), "{hint}");
     }
 
     #[test]

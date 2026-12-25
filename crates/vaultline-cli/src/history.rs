@@ -91,14 +91,17 @@ fn open<'l>(lock: &'l StateLock, state_dir: &Path, app: &str) -> Result<HistoryW
 /// `text`: URL userinfo, and the value of each secret environment
 /// variable in its raw, JSON-escaped and percent-encoded forms.
 pub fn redact(app: &Application, text: &str) -> String {
-    let secrets: Vec<String> = crate::timer::secret_env_names(app)
+    // Environment values even when not read yet (a message may quote the
+    // environment), and every value this process read from any source.
+    let mut secrets: Vec<String> = crate::timer::secret_env_names(app)
         .iter()
         .filter_map(|name| std::env::var(name).ok())
         .collect();
+    secrets.extend(crate::secret::resolved_values());
     redact_values(text, &secrets)
 }
 
-fn redact_values(text: &str, secrets: &[String]) -> String {
+pub(crate) fn redact_values(text: &str, secrets: &[String]) -> String {
     let mut out = crate::backup::redact_url_credentials(text);
     for value in secrets.iter().filter(|v| !v.is_empty()) {
         let quoted = serde_json::to_string(value).expect("a string serializes");

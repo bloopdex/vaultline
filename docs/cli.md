@@ -565,7 +565,10 @@ ok/warning/error with details:
 - the configuration, restic, rclone for ftp storage, and the dump tools
   the definition needs (one check per engine kind);
 - the state file, and storage connectivity (a warning when the password
-  environment variable is unset);
+  cannot be read);
+- the credentials: a warning names each secret source that is not
+  available (an unset variable, a missing credential or file, a file
+  open to group or others). Commands are not run;
 - the history: readable, undamaged and writable;
 - the clock;
 - on Linux, the systemd version and whether installed units match the
@@ -606,7 +609,10 @@ was down is caught up). Each service reads its secrets from
 `/etc/vaultline/<app>.env` (`EnvironmentFile=`, root-only `0600`,
 `KEY=value` lines) — a systemd service never sees your shell's
 exports, and the units never contain a secret; the command prints the
-variable names that file must define (docs/vps.md §7). A definition with no schedules generates nothing
+variable names that file must define (docs/vps.md §7). A secret read
+from a systemd credential (`*_credential`) adds a
+`LoadCredential=<name>` line to each service
+([credentials.md](credentials.md#systemd)). A definition with no schedules generates nothing
 and errors. A schedule the cron engine accepts but OnCalendar cannot
 express is refused with a clear error (validation warns about it up
 front).

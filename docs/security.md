@@ -66,10 +66,14 @@ threat → boundary → defense → status.
 - **Threat**: secrets leak through configuration files, backups of the
   backup tooling, or repository access.
 - **Boundary**: the configuration file and the process environment.
-- **Defense**: credentials are environment-variable *names* in
-  `vaultline.yml`, never literals; the validator rejects any credential
-  field that is not a variable name, without quoting the value (it may
-  be the secret). Config
+- **Defense**: `vaultline.yml` names where each secret comes from —
+  an environment variable, a systemd credential, an owner-only file or
+  a command — never the secret itself, and exactly one source per
+  secret ([credentials.md](credentials.md)). The validator rejects a
+  field that is not a valid source, without quoting the value (it may
+  be the secret). A secret file open to group or others is refused on
+  unix. Every value read is added to the redaction list for errors and
+  history. Config
   references (`.env` files) are recorded in manifests as pointers, never
   copied into backups. Database credentials never reach argv: PostgreSQL
   dumps authenticate through a temporary PGPASSFILE (0600 on Unix,
@@ -87,7 +91,9 @@ threat → boundary → defense → status.
   every variable the configuration names as a secret, for every policy.
 - **Status**: enforced — connection-string sanitization (including
   the shapes above, fixed in 2.0.1) and the pgpass format are
-  unit-tested; the capture integration tests run against real servers.
+  unit-tested; the capture integration tests run against real servers;
+  `tests/credentials.rs` runs each source with a hostile password and
+  scans every output and state file for it.
 
 ## Malicious backup archives on restore
 
