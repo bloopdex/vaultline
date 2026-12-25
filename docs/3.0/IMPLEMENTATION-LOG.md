@@ -57,6 +57,7 @@ result that was not observed.
   security.md, testing.md, index.md, limitations.md, CHANGELOG, ADR-014
   implementation notes.
 - **Local run (Windows, restic 0.20.0):** 442 passed, 1 failed (`malicious_symlink_does_not_escape`, known), 19 ignored; clippy clean; `Cargo.lock` unchanged.
+- **CI run 51713223230** (`9d75cd2`): Linux restic 0.17.1, 0.18.1 and 0.20.0 470/0/0 each; Windows 443/0/19; the 0.16.4 refusal 1/0/0. Dashboard job: Trivy 0.77.0 found 0 fixable critical/high in the image (alpine 3.25.1, 20 packages); `dashboard smoke (docker): OK` and `dashboard smoke (podman): OK`.
 - **No Docker locally:** the image, Trivy and the Docker/Podman smoke
   are proven only by CI.
 
