@@ -4,7 +4,7 @@ Vaultline is one binary. It runs restic, and the dump tools of the
 databases you declare. This page covers the release files, the
 installers, what else the host needs, upgrading and removal.
 
-> The installers install 3.0.0 unless you name another version. The
+> The installers install 3.0.1 unless you name another version. The
 > 2.0.x line (latest 2.0.3) stays in maintenance; upgrading from it is
 > covered in [migration-3.0.md](migration-3.0.md).
 
@@ -44,7 +44,7 @@ procedure is [release/RELEASE-CHECKLIST.md](release/RELEASE-CHECKLIST.md).
 Linux:
 
 ```sh
-sh install.sh            # 3.0.0
+sh install.sh            # 3.0.1
 sh install.sh 2.0.3      # a named version
 ```
 
@@ -58,7 +58,7 @@ Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1 -Version 3.0.0
+powershell -ExecutionPolicy Bypass -File install.ps1 -Version 3.0.1
 ```
 
 `install.ps1` does the same and installs
@@ -71,11 +71,11 @@ installed.
 ### Checking a download by hand
 
 ```sh
-grep "  vaultline-3.0.0-x86_64-unknown-linux-musl$" SHA256SUMS | sha256sum -c -
+grep "  vaultline-3.0.1-x86_64-unknown-linux-musl$" SHA256SUMS | sha256sum -c -
 ```
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 vaultline-3.0.0-x86_64-pc-windows-msvc.exe).Hash.ToLower()
+(Get-FileHash -Algorithm SHA256 vaultline-3.0.1-x86_64-pc-windows-msvc.exe).Hash.ToLower()
 # compare with the line for that file in SHA256SUMS
 ```
 

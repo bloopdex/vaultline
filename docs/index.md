@@ -22,6 +22,8 @@ The documentation tree, organized by concern.
   configuration & templates)
 - [release/RELEASE-CHECKLIST.md](release/RELEASE-CHECKLIST.md) — the
   reproducible release procedure (tag-driven, checksummed, smoke-tested)
+- [release/3.0.1.md](release/3.0.1.md) — the 3.0.1 release notes (restore
+  ownership fix)
 - [release/3.0.0.md](release/3.0.0.md) — the 3.0.0 release notes
 - [benchmarks/3.0-end-to-end.md](benchmarks/3.0-end-to-end.md) — backup
   overhead against 2.0.3, `status` latency and `state rebuild` time

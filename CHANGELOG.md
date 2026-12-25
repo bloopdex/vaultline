@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 3.0.1 — 2026-12-25
+
+A patch release: [docs/release/3.0.1.md](docs/release/3.0.1.md). No
+configuration, state or JSON change.
 
 ### Fixed
 - **Restores keep owners and directory modes.** Since 2.0.1 both

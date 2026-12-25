@@ -6,7 +6,7 @@ members = ["crates/vaultline-core", "crates/vaultline-cli"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "3.0.0"
+version = "3.0.1"
 edition = "2024"
 license = "MIT"
 authors = ["Mohammed Rami Benhamida"]

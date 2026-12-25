@@ -87,7 +87,7 @@ WantedBy=multi-user.target
 ## Running the dashboard image
 
 The image is `ghcr.io/bloopdex/vaultline-dashboard`, tagged with the
-release version (`3.0.0`), `3.0` and `latest`. It holds nginx and the
+release version (`3.0.1`), `3.0` and `latest`. It holds nginx and the
 static page: no Vaultline binary, no restic, no configuration and no
 secret.
 
@@ -167,7 +167,7 @@ site cannot call the API from a browser.
 
 | Request | Answer |
 |---|---|
-| `GET version` | `{"api": 1, "vaultline": "3.0.0"}`, no token needed |
+| `GET version` | `{"api": 1, "vaultline": "3.0.1"}`, no token needed |
 | `GET apps` | the served applications, and whether config writes are on |
 | `GET apps/<app>/status[?offline=1]` | the `vaultline status --json` document ([health.md](health.md#status---json)) |
 | `GET apps/<app>/history[?limit=N&kind=K]` | the `vaultline history --json` document (`limit` 1–1000) |
