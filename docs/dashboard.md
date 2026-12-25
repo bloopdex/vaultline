@@ -138,7 +138,7 @@ environment variable:
 | `--trusted-proxy` | `VAULTLINE_DASHBOARD_TRUSTED_PROXIES` | none | addresses or CIDR networks of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed |
 | `--api-url` | `VAULTLINE_API_URL` | `http://127.0.0.1:8737` | serve's address, `http://host:port` only |
 | `--api-token-file` | `VAULTLINE_API_TOKEN_FILE` | required (image: `/run/secrets/vaultline-api-token`) | the file holding serve's token |
-| `--restore-staging` | `VAULTLINE_DASHBOARD_RESTORE_STAGING` | none | an absolute directory; restores stage into `<dir>/<app>`. Without it, restore previews and restores are refused (409 `restore-disabled`) |
+| `--restore-staging` | `VAULTLINE_DASHBOARD_RESTORE_STAGING` | none | an absolute directory for restic's staging copy (`<dir>/<app>/.vaultline/<snapshot>`). Files are then written where the application's `restore:` procedure says, never into this directory; the preview lists those destinations. Without it, restore previews and restores are refused (409 `restore-disabled`) |
 | `--web-dir` | `VAULTLINE_DASHBOARD_WEB` | `/usr/share/vaultline-dashboard/web` | the built web app |
 
 `VAULTLINE_DASHBOARD_LOG` sets the log filter (`info` by default). Logs

@@ -127,8 +127,10 @@ Operation request: `{"kind": "backup"|"verify"|"restore-preview"|"restore", "sna
   the application's name; `overwrite` other than `never` also needs
   `restore.overwrite` (and sends `yes` to `serve`).
 - The staging target is the server's `--restore-staging` directory
-  joined with the application name. Without that option, restores and
-  previews are refused (409 `restore-disabled`).
+  joined with the application name. It only holds restic's staging
+  copy: files are written to the destinations of the application's
+  `restore:` procedure, which the preview lists. Without that option,
+  restores and previews are refused (409 `restore-disabled`).
 
 `Notification = {"key", "severity": "critical|warning|info", "title", "detail", "app", "op"?, "at", "read": bool}`,
 derived from each application's health reasons and its failed,
